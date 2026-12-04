@@ -7,6 +7,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -113,7 +114,14 @@ class MediaControlService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = RelayRemotePlayer(Looper.getMainLooper(), playerListener)
+        val player = RelayRemotePlayer(
+            looper = Looper.getMainLooper(),
+            listener = playerListener,
+            fallbackTitleFormatter = { name ->
+                ContextCompat.getContextForLanguage(this)
+                    .getString(R.string.media_playing_on_server, name)
+            },
+        )
         this.player = player
 
         val sessionActivity = PendingIntent.getActivity(
@@ -225,12 +233,14 @@ class MediaControlService : MediaSessionService() {
         val host = HostStore.getActiveHost(this)
         val base = host?.let { HostStore.normalizeBaseUrl(it.baseUrl) }
         if (host == null || base.isNullOrBlank()) {
+            val defaultBrand = getString(R.string.app_name)
             retireRealtime()
-            clearMediaState("RelayTV")
-            renderStatus(RemoteStatus.IDLE, "RelayTV", base = null)
+            clearMediaState(defaultBrand)
+            renderStatus(RemoteStatus.IDLE, defaultBrand, base = null)
             stopSelf()
             return
         }
+        val resolvedName = host.name.ifBlank { getString(R.string.app_name) }
         ensureRealtime(host, base)
         val owner = ++pollGeneration
         val stateOwner = mediaState.beginPoll()
@@ -249,7 +259,7 @@ class MediaControlService : MediaSessionService() {
                         return@post
                     }
                     authoritativeRefreshState.pollCompleted()
-                    handlePollFailure(host.name.ifBlank { "RelayTV" }, base)
+                    handlePollFailure(resolvedName, base)
                     schedulePendingAuthoritativeRefresh()
                 }
             }
@@ -268,7 +278,7 @@ class MediaControlService : MediaSessionService() {
                     }
                     authoritativeRefreshState.pollCompleted()
                     if (status == null) {
-                        handlePollFailure(host.name.ifBlank { "RelayTV" }, base)
+                        handlePollFailure(resolvedName, base)
                     } else {
                         consecutivePollFailures = 0
                         if (
@@ -278,7 +288,7 @@ class MediaControlService : MediaSessionService() {
                                 SystemClock.elapsedRealtime(),
                             )
                         ) {
-                            renderStatus(status, host.name.ifBlank { "RelayTV" }, base)
+                            renderStatus(status, resolvedName, base)
                         }
                     }
                     schedulePendingAuthoritativeRefresh()
@@ -287,8 +297,10 @@ class MediaControlService : MediaSessionService() {
         })
     }
 
-    private fun serverName(): String =
-        HostStore.getActiveHost(this)?.name?.ifBlank { "RelayTV" } ?: "RelayTV"
+    private fun serverName(): String {
+        val defaultBrand = getString(R.string.app_name)
+        return HostStore.getActiveHost(this)?.name?.ifBlank { defaultBrand } ?: defaultBrand
+    }
 
     private fun renderStatus(status: RemoteStatus, serverName: String, base: String?) {
         val player = player ?: return
@@ -360,7 +372,7 @@ class MediaControlService : MediaSessionService() {
     private fun applyRealtimeEvent(event: String, data: JSONObject) {
         val host = HostStore.getActiveHost(this) ?: return
         val base = HostStore.normalizeBaseUrl(host.baseUrl) ?: return
-        val name = host.name.ifBlank { "RelayTV" }
+        val name = host.name.ifBlank { getString(R.string.app_name) }
         when (event) {
             "status" -> {
                 consecutivePollFailures = 0
@@ -400,9 +412,10 @@ class MediaControlService : MediaSessionService() {
         val host = HostStore.getActiveHost(this)
         val base = host?.let { HostStore.normalizeBaseUrl(it.baseUrl) }
         if (host == null || base.isNullOrBlank()) {
+            val defaultBrand = getString(R.string.app_name)
             retireRealtime()
-            clearMediaState("RelayTV")
-            renderStatus(RemoteStatus.IDLE, "RelayTV", base = null)
+            clearMediaState(defaultBrand)
+            renderStatus(RemoteStatus.IDLE, defaultBrand, base = null)
             stopSelf()
             return
         }
@@ -449,7 +462,7 @@ class MediaControlService : MediaSessionService() {
         pollCall = null
         consecutivePollFailures = 0
         authoritativeRefreshState.reset()
-        clearMediaState(host.name.ifBlank { "RelayTV" }, refreshIdleDeadline = true)
+        clearMediaState(host.name.ifBlank { getString(R.string.app_name) }, refreshIdleDeadline = true)
         realtimeIdentity = identity
         pushHealthy = false
         realtimeOwner = realtimeClient?.start(

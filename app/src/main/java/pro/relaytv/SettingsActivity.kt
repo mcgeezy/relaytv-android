@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+        toolbar.setNavigationContentDescription(R.string.action_back)
         toolbar.setNavigationOnClickListener { finish() }
 
         val mediaSwitch = findViewById<MaterialSwitch>(R.id.switchMediaControls)

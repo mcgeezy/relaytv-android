@@ -7,11 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
 
@@ -136,11 +138,45 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             return "$scheme://$hostPort$path$querySuffix"
         }
 
-        internal fun parseShareResponseMessage(code: Int, ok: Boolean, body: String): String {
-            if (code == 401) return "API token required"
+        internal data class ShareMessageStrings(
+            val apiTokenRequired: String = "API token required",
+            val sendFailedTemplate: String = "Send failed: %s",
+            val genericError: String = "Error",
+            val playingNow: String = "Playing now",
+            val enqueued: String = "Enqueued",
+            val importingPlaylistPlay: String = "Importing playlist to play…",
+            val importingPlaylistQueue: String = "Importing playlist…",
+            val sent: String = "Sent",
+        ) {
+            fun formatSendFailed(detail: String): String =
+                String.format(Locale.getDefault(), sendFailedTemplate, detail.take(80))
+
+            companion object {
+                val DEFAULT = ShareMessageStrings()
+
+                fun fromContext(context: Context): ShareMessageStrings = ShareMessageStrings(
+                    apiTokenRequired = context.getString(R.string.share_status_api_token_required),
+                    sendFailedTemplate = context.getString(R.string.share_status_send_failed),
+                    genericError = context.getString(R.string.share_status_error),
+                    playingNow = context.getString(R.string.share_status_playing_now),
+                    enqueued = context.getString(R.string.share_status_enqueued),
+                    importingPlaylistPlay = context.getString(R.string.share_status_importing_playlist_play),
+                    importingPlaylistQueue = context.getString(R.string.share_status_importing_playlist),
+                    sent = context.getString(R.string.share_status_sent),
+                )
+            }
+        }
+
+        internal fun parseShareResponseMessage(
+            code: Int,
+            ok: Boolean,
+            body: String,
+            strings: ShareMessageStrings = ShareMessageStrings.DEFAULT,
+        ): String {
+            if (code == 401) return strings.apiTokenRequired
             if (!ok) {
                 val detail = extractDetail(body)
-                return if (!detail.isNullOrBlank()) "Send failed: ${detail.take(80)}" else "Error"
+                return if (!detail.isNullOrBlank()) strings.formatSendFailed(detail) else strings.genericError
             }
             return runCatching {
                 val j = JSONObject(body)
@@ -149,31 +185,39 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
                 val effectiveAction = j.optString("effective_action").trim()
                 val detail = j.optString("detail").trim()
                 when {
-                    status == "playing" || action == "played" -> "Playing now"
-                    status == "queued" -> "Enqueued"
+                    status == "playing" || action == "played" -> strings.playingNow
+                    status == "queued" -> strings.enqueued
                     status == "loading" || status == "adding" -> {
                         detail.ifBlank {
-                            if (effectiveAction == "play_now") "Importing playlist to play…" else "Importing playlist…"
+                            if (effectiveAction == "play_now") {
+                                strings.importingPlaylistPlay
+                            } else {
+                                strings.importingPlaylistQueue
+                            }
                         }
                     }
                     status == "completed" -> {
                         detail.ifBlank {
-                            if (effectiveAction == "play_now") "Playing now" else "Enqueued"
+                            if (effectiveAction == "play_now") strings.playingNow else strings.enqueued
                         }
                     }
-                    else -> "Sent"
+                    else -> strings.sent
                 }
-            }.getOrDefault("Sent")
+            }.getOrDefault(strings.sent)
         }
     }
 
+    private val localizedContext: Context
+        get() = ContextCompat.getContextForLanguage(applicationContext)
+
     override fun getForegroundInfo(): ForegroundInfo {
+        val ctx = localizedContext
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannel(nm)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(applicationContext.getString(R.string.app_name))
-            .setContentText("Sending to RelayTV…")
+            .setContentTitle(ctx.getString(R.string.app_name))
+            .setContentText(ctx.getString(R.string.share_sending_notification))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -182,6 +226,8 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
     }
 
     override fun doWork(): Result {
+        val ctx = localizedContext
+        val msgStrings = ShareMessageStrings.fromContext(ctx)
         val base = inputData.getString(KEY_BASE)?.trim()?.trimEnd('/') ?: return Result.failure()
         val endpointPath = inputData.getString(KEY_ENDPOINT_PATH)?.trim()?.ifBlank { "/smart" } ?: "/smart"
         val apiToken = HostStore.getApiTokenForBase(applicationContext, base)
@@ -190,7 +236,7 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
         val displayText = inputData.getString(KEY_UPLOAD_TITLE)?.takeIf { !it.isNullOrBlank() }
             ?: localUpload?.name
             ?: sanitizeUrlForDisplay(inputData.getString(KEY_URL))
-            ?: "item"
+            ?: ctx.getString(R.string.share_default_item_label)
 
         return try {
             if (localUpload != null && endpointPath == "/play_now") {
@@ -226,7 +272,7 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
                     Triple(resp.code, resp.isSuccessful, resp.body?.string().orEmpty())
                 }
             }
-            val msg = parseShareResponseMessage(code, ok, body)
+            val msg = parseShareResponseMessage(code, ok, body, msgStrings)
 
             when {
                 ok -> {
@@ -246,7 +292,11 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             val canRetry = e.retryable && canRetryAttempt(runAttemptCount)
             if (!canRetry) {
                 localUpload?.delete()
-                postNotification("Send failed: ${e.message.orEmpty().take(80)}", displayText, tapToOpen = true)
+                postNotification(
+                    msgStrings.formatSendFailed(e.message.orEmpty()),
+                    displayText,
+                    tapToOpen = true,
+                )
             }
             if (canRetry) Result.retry() else Result.failure()
         } catch (e: Exception) {
@@ -260,7 +310,11 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             ) {
                 ExceptionAction.SUCCESS_PROCESSING -> {
                     ensureMediaControlService()
-                    postNotification("Sent (processing)", displayText, tapToOpen = true)
+                    postNotification(
+                        ctx.getString(R.string.share_status_sent_processing),
+                        displayText,
+                        tapToOpen = true,
+                    )
                     Result.success()
                 }
                 ExceptionAction.RETRY -> {
@@ -268,7 +322,11 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
                 }
                 ExceptionAction.FAILURE -> {
                     localUpload?.delete()
-                    postNotification("Send failed: $reason", displayText, tapToOpen = true)
+                    postNotification(
+                        msgStrings.formatSendFailed(reason),
+                        displayText,
+                        tapToOpen = true,
+                    )
                     Result.failure()
                 }
             }
@@ -318,8 +376,9 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
     )
 
     private fun uploadAndEnqueueMedia(base: String, file: File, apiToken: String): UploadEnqueueResult {
+        val ctx = localizedContext
         if (!file.exists() || !file.isFile) {
-            throw ShareFailure("Shared media file is no longer available", retryable = false)
+            throw ShareFailure(ctx.getString(R.string.share_file_unavailable), retryable = false)
         }
         val mimeType = inputData.getString(KEY_UPLOAD_MIME_TYPE)?.trim().orEmpty()
         val title = inputData.getString(KEY_UPLOAD_TITLE)?.trim().orEmpty()
@@ -335,23 +394,25 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 Log.w(TAG, "uploadAndEnqueueMedia failed code=${resp.code} body=${body.take(300)}")
-                val detail = extractDetail(body) ?: "Upload enqueue failed"
+                val detail = extractDetail(body) ?: ctx.getString(R.string.share_upload_enqueue_failed)
                 throw ShareFailure(detail, retryable = shouldRetry(resp.code))
             }
             Log.i(TAG, "uploadAndEnqueueMedia success code=${resp.code} body=${body.take(300)}")
             val json = JSONObject(body)
             val result = json.optJSONObject("result")
+            val enqueuedLabel = ctx.getString(R.string.share_status_enqueued)
             val titleText = when (result?.optString("status")) {
-                "queued" -> "Enqueued"
-                else -> "Enqueued"
+                "queued" -> enqueuedLabel
+                else -> enqueuedLabel
             }
             return UploadEnqueueResult(title = titleText)
         }
     }
 
     private fun uploadAndPlayMedia(base: String, file: File, apiToken: String): UploadPlayResult {
+        val ctx = localizedContext
         if (!file.exists() || !file.isFile) {
-            throw ShareFailure("Shared media file is no longer available", retryable = false)
+            throw ShareFailure(ctx.getString(R.string.share_file_unavailable), retryable = false)
         }
         val mimeType = inputData.getString(KEY_UPLOAD_MIME_TYPE)?.trim().orEmpty()
         val title = inputData.getString(KEY_UPLOAD_TITLE)?.trim().orEmpty()
@@ -367,16 +428,17 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 Log.w(TAG, "uploadAndPlayMedia failed code=${resp.code} body=${body.take(300)}")
-                val detail = extractDetail(body) ?: "Upload playback failed"
+                val detail = extractDetail(body) ?: ctx.getString(R.string.share_upload_play_failed)
                 throw ShareFailure(detail, retryable = shouldRetry(resp.code))
             }
             Log.i(TAG, "uploadAndPlayMedia success code=${resp.code} body=${body.take(300)}")
             val json = JSONObject(body)
             val playbackMode = json.optString("playback_mode").trim()
+            val playingNowLabel = ctx.getString(R.string.share_status_playing_now)
             val message = when (playbackMode) {
-                "progressive" -> "Playing now"
-                "full_upload" -> "Playing now"
-                else -> "Playing now"
+                "progressive" -> playingNowLabel
+                "full_upload" -> playingNowLabel
+                else -> playingNowLabel
             }
             return UploadPlayResult(
                 title = message,
@@ -390,7 +452,11 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
     }
 
     private fun ensureNotificationChannel(nm: NotificationManager) {
-        val ch = NotificationChannel(CHANNEL_ID, "RelayTV", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            localizedContext.getString(R.string.app_name),
+            NotificationManager.IMPORTANCE_LOW,
+        )
         nm.createNotificationChannel(ch)
     }
 

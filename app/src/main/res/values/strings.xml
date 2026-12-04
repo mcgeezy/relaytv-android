@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">RelayTV</string>
+    <string name="app_name" translatable="false">RelayTV</string>
+    <string name="privacy_policy_url" translatable="false">https://github.com/mcgeezy/relaytv-android/blob/main/docs/PRIVACY_POLICY.md</string>
+    <string name="bullet_separator" translatable="false">·</string>
+
     <string name="servers">Servers</string>
     <string name="add_server">Add server</string>
     <string name="edit_server">Edit server</string>
     <string name="remove_server">Remove server</string>
+    <string name="remove_server_confirm_message">Remove %s?</string>
     <string name="select_server">Select RelayTV server</string>
+    <string name="default_server_name">Server</string>
     <string name="server_name">Name</string>
     <string name="server_url">Base URL</string>
+    <string name="server_url_invalid">Enter a valid base URL (example: http://10.0.55.2:8787).</string>
+    <string name="verifying_server">Verifying server…</string>
+    <string name="server_unreachable_check_address">Can\'t reach server. Check address.</string>
+    <string name="server_not_relaytv">Not a RelayTV server (check /health).</string>
     <string name="server_api_token">API token (optional)</string>
     <string name="server_api_token_invalid">API token cannot contain line breaks.</string>
     <string name="server_api_token_rejected">API token is missing or incorrect.</string>
@@ -21,6 +30,9 @@
     <string name="discovered_servers">Discovered RelayTV Servers</string>
     <string name="discovery_none">No RelayTV servers found on your network.</string>
     <string name="discovery_failed">LAN discovery failed.</string>
+    <string name="discovery_unable_to_start">Unable to start LAN discovery.</string>
+    <string name="discovery_start_failed_code">mDNS discovery failed to start (%d)</string>
+    <string name="discovery_stop_failed_code">mDNS discovery failed to stop cleanly (%d)</string>
     <string name="server_picker_subtitle">Choose a server. Health status updates automatically.</string>
     <string name="active_server">Active server</string>
     <string name="no_server_selected">No server selected</string>
@@ -31,14 +43,29 @@
     <string name="status_token">Token</string>
     <string name="share_queue_label">Queue</string>
     <string name="share_play_now_label">Play</string>
+    <string name="share_sent_toast">Sent to "%s"</string>
     <string name="share_queue_toast">Queued on "%s"</string>
     <string name="share_play_now_toast">Playing now on "%s"</string>
     <string name="share_media_queue_started">Uploading media to "%s"</string>
     <string name="share_media_play_started">Uploading media for playback on "%s"</string>
     <string name="share_media_unsupported">Unsupported shared media. RelayTV currently accepts MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4, or WebM uploads.</string>
     <string name="share_media_read_failed">Couldn\'t read the shared media from this app.</string>
+    <string name="share_sending_notification">Sending to RelayTV…</string>
+    <string name="share_default_item_label">item</string>
+    <string name="share_status_api_token_required">API token required</string>
+    <string name="share_status_send_failed">Send failed: %s</string>
+    <string name="share_status_error">Error</string>
+    <string name="share_status_playing_now">Playing now</string>
+    <string name="share_status_enqueued">Enqueued</string>
+    <string name="share_status_importing_playlist_play">Importing playlist to play…</string>
+    <string name="share_status_importing_playlist">Importing playlist…</string>
+    <string name="share_status_sent">Sent</string>
+    <string name="share_status_sent_processing">Sent (processing)</string>
+    <string name="share_file_unavailable">Shared media file is no longer available</string>
+    <string name="share_upload_enqueue_failed">Upload enqueue failed</string>
+    <string name="share_upload_play_failed">Upload playback failed</string>
+    <string name="media_playing_on_server">Playing on %s</string>
     <string name="privacy_policy">Privacy policy</string>
-    <string name="privacy_policy_url">https://github.com/mcgeezy/relaytv-android/blob/main/docs/PRIVACY_POLICY.md</string>
     <string name="privacy_open_failed">No browser available to open the privacy policy.</string>
     <string name="external_link_open_failed">No app available to open this link.</string>
     <string name="connection_lost_retrying">Connection lost. Retrying…</string>
@@ -53,6 +80,9 @@
     <string name="action_add">Add</string>
     <string name="action_edit">Edit</string>
     <string name="action_remove">Remove</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_back">Back</string>
     <string name="action_exit">Exit</string>
     <string name="privacy_short">Privacy</string>
     <string name="fallback_server_offline">Server offline</string>
