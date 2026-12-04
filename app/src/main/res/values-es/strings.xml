@@ -39,11 +39,11 @@
     <string name="status_token">Token</string>
     <string name="share_queue_label">En cola</string>
     <string name="share_play_now_label">Reproducir</string>
-    <string name="share_sent_toast">Enviado a "%s"</string>
-    <string name="share_queue_toast">En cola en "%s"</string>
-    <string name="share_play_now_toast">Reproduciendo ahora en "%s"</string>
-    <string name="share_media_queue_started">Subiendo archivo multimedia a "%s"</string>
-    <string name="share_media_play_started">Subiendo archivo multimedia para reproducir en "%s"</string>
+    <string name="share_sent_toast">Enviado a \\"%s\\"</string>
+    <string name="share_queue_toast">En cola en \\"%s\\"</string>
+    <string name="share_play_now_toast">Reproduciendo ahora en \\"%s\\"</string>
+    <string name="share_media_queue_started">Subiendo archivo multimedia a \\"%s\\"</string>
+    <string name="share_media_play_started">Subiendo archivo multimedia para reproducir en \\"%s\\"</string>
     <string name="share_media_unsupported">Archivo compartido no compatible. Actualmente RelayTV acepta subidas en formato MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 o WebM.</string>
     <string name="share_media_read_failed">No se pudo leer el archivo compartido desde esta aplicación.</string>
     <string name="share_sending_notification">Enviando a RelayTV…</string>

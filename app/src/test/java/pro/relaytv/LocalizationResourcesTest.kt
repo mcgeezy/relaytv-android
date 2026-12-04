@@ -27,6 +27,7 @@ class LocalizationResourcesTest {
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private val UNESCAPED_APOSTROPHE_RE = Regex("""(?<!\\)'""")
+        private val UNESCAPED_QUOTE_RE = Regex("""(?<!\\)"""")
         private val PRINTF_TOKEN_RE = Regex("""%(?:(\d+)\$)?[-+# 0,(]*\d*(?:\.\d+)?([%a-zA-Z])""")
         private val BARE_PERCENT_RE = Regex("""%(?!(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[%a-zA-Z])""")
 
@@ -170,6 +171,10 @@ class LocalizationResourcesTest {
                 "Unescaped bare apostrophe in values/strings.xml:${entry.name} -> ${entry.rawValue}",
                 UNESCAPED_APOSTROPHE_RE.containsMatchIn(entry.rawValue),
             )
+            assertFalse(
+                "Unescaped bare quote in values/strings.xml:${entry.name} -> ${entry.rawValue}",
+                UNESCAPED_QUOTE_RE.containsMatchIn(entry.rawValue),
+            )
         }
 
         val basePlaceholders = translatableBase.mapValues { (key, entry) ->
@@ -219,6 +224,10 @@ class LocalizationResourcesTest {
                 assertFalse(
                     "Unescaped bare apostrophe in $label:$key -> $rawValue",
                     UNESCAPED_APOSTROPHE_RE.containsMatchIn(rawValue),
+                )
+                assertFalse(
+                    "Unescaped bare quote in $label:$key -> $rawValue",
+                    UNESCAPED_QUOTE_RE.containsMatchIn(rawValue),
                 )
 
                 val expectedSpecs = basePlaceholders.getValue(key)

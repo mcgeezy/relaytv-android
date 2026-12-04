@@ -742,6 +742,9 @@ class MainActivity : AppCompatActivity() {
         networkCallbackRegistered = false
     }
 
+    // Passes normalized Accept-Language (e.g. legacy Android iw -> he) on the initial
+    // /ui document navigation so server-rendered /ui negotiates the active locale when
+    // no explicit relaytv_lang cookie/localStorage override is set.
     private fun buildWebViewRequestHeaders(): Map<String, String> {
         val appLocales = AppCompatDelegate.getApplicationLocales()
         val activeLocales = if (!appLocales.isEmpty) {

@@ -39,11 +39,11 @@
     <string name="status_token">אסימון</string>
     <string name="share_queue_label">לתור</string>
     <string name="share_play_now_label">נגן</string>
-    <string name="share_sent_toast">נשלח אל "%s"</string>
-    <string name="share_queue_toast">נוסף לתור ב-"%s"</string>
-    <string name="share_play_now_toast">מתנגן כעת ב-"%s"</string>
-    <string name="share_media_queue_started">מעלה מדיה אל "%s"</string>
-    <string name="share_media_play_started">מעלה מדיה לניגון ב-"%s"</string>
+    <string name="share_sent_toast">נשלח אל \\"%s\\"</string>
+    <string name="share_queue_toast">נוסף לתור ב-\\"%s\\"</string>
+    <string name="share_play_now_toast">מתנגן כעת ב-\\"%s\\"</string>
+    <string name="share_media_queue_started">מעלה מדיה אל \\"%s\\"</string>
+    <string name="share_media_play_started">מעלה מדיה לניגון ב-\\"%s\\"</string>
     <string name="share_media_unsupported">מדיה משותפת אינה נתמכת. RelayTV תומך כעת בהעלאות מסוג MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 או WebM.</string>
     <string name="share_media_read_failed">לא ניתן לקרוא את המדיה המשותפת מאפליקציה זו.</string>
     <string name="share_sending_notification">שולח אל RelayTV…</string>
