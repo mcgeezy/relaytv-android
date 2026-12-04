@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/mcgeezy/relaytv-android/compare/v1.7.0...v1.8.0) (2026-12-04)
+
+
+### Features
+
+* localize Android app across 9 languages with per-app locale support ([#24](https://github.com/mcgeezy/relaytv-android/issues/24)) ([df4b882](https://github.com/mcgeezy/relaytv-android/commit/df4b8820139f7d1dcde6077e7cb904b1ab13ad47))
+
+
+### Documentation
+
+* split developer guide from user and operator README ([#22](https://github.com/mcgeezy/relaytv-android/issues/22)) ([394ddb7](https://github.com/mcgeezy/relaytv-android/commit/394ddb7c1559da5c1c1590fd3e6c4fb76f2fc5a0))
+
 ## [1.7.0](https://github.com/mcgeezy/relaytv-android/compare/v1.6.0...v1.7.0) (2026-11-25)
 
 
