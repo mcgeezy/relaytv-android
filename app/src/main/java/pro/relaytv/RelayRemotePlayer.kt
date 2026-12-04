@@ -22,6 +22,7 @@ import com.google.common.util.concurrent.ListenableFuture
 class RelayRemotePlayer(
     looper: Looper,
     private val listener: Listener,
+    private val fallbackTitleFormatter: (String) -> String = { "Playing on $it" },
 ) : SimpleBasePlayer(looper) {
 
     interface Listener {
@@ -112,7 +113,7 @@ class RelayRemotePlayer(
             ?: C.TIME_UNSET
         val seekable = s.isSeekable && durationUs != C.TIME_UNSET
 
-        val resolvedTitle = s.title ?: "Playing on $serverName"
+        val resolvedTitle = s.title ?: fallbackTitleFormatter(serverName)
         val metadata = if (
             cachedMediaMetadata != null &&
             cachedMetadataTitle == resolvedTitle &&

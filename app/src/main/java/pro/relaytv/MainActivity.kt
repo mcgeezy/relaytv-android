@@ -37,7 +37,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -663,7 +665,12 @@ class MainActivity : AppCompatActivity() {
                         val uiUrl = "$base/ui"
                         val shouldLoad = manualRefresh || mainFrameFailed || web.url.isNullOrBlank() || !web.url.orEmpty().startsWith(uiUrl)
                         if (shouldLoad) {
-                            web.loadUrl(uiUrl)
+                            val headers = buildWebViewRequestHeaders()
+                            if (headers.isEmpty()) {
+                                web.loadUrl(uiUrl)
+                            } else {
+                                web.loadUrl(uiUrl, headers)
+                            }
                         }
                     }
 
@@ -735,6 +742,25 @@ class MainActivity : AppCompatActivity() {
         networkCallbackRegistered = false
     }
 
+    // Passes normalized Accept-Language (e.g. legacy Android iw -> he) on the initial
+    // /ui document navigation so server-rendered /ui negotiates the active locale when
+    // no explicit relaytv_lang cookie/localStorage override is set.
+    private fun buildWebViewRequestHeaders(): Map<String, String> {
+        val appLocales = AppCompatDelegate.getApplicationLocales()
+        val activeLocales = if (!appLocales.isEmpty) {
+            appLocales
+        } else {
+            ConfigurationCompat.getLocales(resources.configuration)
+        }
+        val tags = buildList {
+            for (index in 0 until activeLocales.size()) {
+                activeLocales[index]?.toLanguageTag()?.let { add(it) }
+            }
+        }
+        val acceptLanguage = WebBridgePolicy.buildAcceptLanguageHeader(tags) ?: return emptyMap()
+        return mapOf("Accept-Language" to acceptLanguage)
+    }
+
     private fun upsertDiscoveredServer(server: DiscoveredRelayTvServer): RelayHost {
         val normalized = HostStore.normalizeBaseUrl(server.baseUrl) ?: server.baseUrl
         val hosts = HostStore.loadHosts(this)
@@ -744,7 +770,7 @@ class MainActivity : AppCompatActivity() {
         return if (existing != null) {
             existing
         } else {
-            HostStore.create(this, server.name.ifBlank { "RelayTV" }, normalized)
+            HostStore.create(this, server.name.ifBlank { getString(R.string.app_name) }, normalized)
         }
     }
 
@@ -759,7 +785,7 @@ class MainActivity : AppCompatActivity() {
                 val chosen = servers.getOrNull(which) ?: return@setItems
                 onPick(chosen)
             }
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
@@ -1004,21 +1030,23 @@ class MainActivity : AppCompatActivity() {
             val dlg = MaterialAlertDialogBuilder(this)
                 .setTitle(if (existing == null) getString(R.string.add_server) else getString(R.string.edit_server))
                 .setView(container)
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.action_cancel, null)
                 // We override the positive click to keep the dialog open on validation errors.
-                .setPositiveButton("Save", null)
+                .setPositiveButton(R.string.action_save, null)
                 .create()
 
             dlg.setOnShowListener {
                 val btn = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
                 btn.setOnClickListener {
-                    val name = nameInput.text.toString().trim().ifBlank { "Server" }
+                    val name = nameInput.text.toString().trim().ifBlank {
+                        getString(R.string.default_server_name)
+                    }
                     val raw = urlInput.text.toString()
                     val base = HostStore.normalizeBaseUrl(raw)
                     val apiToken = tokenInput.text.toString().trim()
 
                     if (base.isNullOrBlank()) {
-                        Toast.makeText(this, "Enter a valid base URL (example: http://10.0.55.2:8787).", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, getString(R.string.server_url_invalid), Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
                     if (apiToken.any { it == '\r' || it == '\n' }) {
@@ -1027,14 +1055,18 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     btn.isEnabled = false
-                    Toast.makeText(this, "Verifying server…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.verifying_server), Toast.LENGTH_SHORT).show()
 
                     val req = Net.get(base + "/health")
                     Net.client.newCall(req).enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
                             runOnUiThread {
                                 btn.isEnabled = true
-                                Toast.makeText(this@MainActivity, "Can't reach server. Check address.", Toast.LENGTH_LONG).show()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    getString(R.string.server_unreachable_check_address),
+                                    Toast.LENGTH_LONG,
+                                ).show()
                             }
                         }
 
@@ -1051,7 +1083,11 @@ class MainActivity : AppCompatActivity() {
                             if (!ok) {
                                 runOnUiThread {
                                     btn.isEnabled = true
-                                    Toast.makeText(this@MainActivity, "Not a RelayTV server (check /health).", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        getString(R.string.server_not_relaytv),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
                                 }
                                 return
                             }
@@ -1129,10 +1165,10 @@ class MainActivity : AppCompatActivity() {
             val pos = list.checkedItemPosition.coerceAtLeast(0)
             val existing = hosts.getOrNull(pos) ?: return@setOnClickListener
             MaterialAlertDialogBuilder(this)
-                .setTitle("Remove server?")
-                .setMessage("Remove ${existing.name}?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove") { _, _ ->
+                .setTitle(getString(R.string.remove_server))
+                .setMessage(getString(R.string.remove_server_confirm_message, existing.name))
+                .setNegativeButton(R.string.action_cancel, null)
+                .setPositiveButton(R.string.action_remove) { _, _ ->
                     HostStore.remove(this, existing.id)
                     ensureMediaControlService()
                     hostStatuses.remove(existing.id)

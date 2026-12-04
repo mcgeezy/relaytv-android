@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 
 data class DiscoveredRelayTvServer(
     val name: String,
@@ -21,6 +22,8 @@ class NsdRelayTvScanner(context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var timeoutRunnable: Runnable? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+
+    private fun localizedContext(): Context = ContextCompat.getContextForLanguage(appContext)
 
     companion object {
         private const val SERVICE_TYPE = "_relaytv._tcp."
@@ -75,7 +78,7 @@ class NsdRelayTvScanner(context: Context) {
             val path = attributes?.get("path")?.toUtf8()?.ifBlank { "/ui" } ?: "/ui"
             val rawServiceName = info.serviceName.trim()
             val name = attributes?.get("name")?.toUtf8()?.takeIf { it.isNotBlank() }
-                ?: rawServiceName.ifBlank { "RelayTV" }
+                ?: rawServiceName.ifBlank { localizedContext().getString(R.string.app_name) }
 
             if (rawServiceName.isNotEmpty()) {
                 serviceNameToBase[rawServiceName] = base
@@ -122,13 +125,13 @@ class NsdRelayTvScanner(context: Context) {
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                emitError("mDNS discovery failed to start ($errorCode)")
+                emitError(localizedContext().getString(R.string.discovery_start_failed_code, errorCode))
                 stop()
                 finish()
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                emitError("mDNS discovery failed to stop cleanly ($errorCode)")
+                emitError(localizedContext().getString(R.string.discovery_stop_failed_code, errorCode))
                 stop()
                 finish()
             }
@@ -176,7 +179,7 @@ class NsdRelayTvScanner(context: Context) {
             nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }.isSuccess
         if (!started) {
-            emitError("Unable to start LAN discovery.")
+            emitError(localizedContext().getString(R.string.discovery_unable_to_start))
             stop()
             finish()
             return

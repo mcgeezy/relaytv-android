@@ -122,4 +122,31 @@ class WebBridgePolicyTest {
             )
         )
     }
+
+    @Test
+    fun buildAcceptLanguageHeaderNormalizesAndroidLocalesAndPreservesPriorityOrder() {
+        assertEquals(
+            "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("pt-BR", "en-US")),
+        )
+        assertEquals(
+            "he-IL,he;q=0.9",
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("iw_IL")),
+        )
+        assertEquals(
+            "he",
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("iw")),
+        )
+        assertEquals(
+            "es-ES,es;q=0.9,es-MX;q=0.8",
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("es-ES", "es-MX", "es")),
+        )
+        assertEquals(
+            "ar-EG,ar;q=0.9,fr;q=0.8",
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("ar-EG", "fr")),
+        )
+        assertNull(
+            WebBridgePolicy.buildAcceptLanguageHeader(listOf("", "   ", "und", "bad/tag")),
+        )
+    }
 }

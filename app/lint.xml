@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Both values-iw and values-b+he are shipped intentionally so legacy Java Locale ("iw")
+         and BCP-47 ("he") resource resolution both succeed across Android API levels. -->
+    <issue id="LocaleFolder">
+        <ignore path="**/values-b+he" />
+    </issue>
+</lint>

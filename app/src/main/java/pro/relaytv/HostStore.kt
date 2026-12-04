@@ -165,7 +165,7 @@ object HostStore {
         val norm = normalizeBaseUrl(baseUrl) ?: ""
         val host = RelayHost(
             id = UUID.randomUUID().toString(),
-            name = name.ifBlank { "Server" },
+            name = name.ifBlank { ctx.getString(R.string.default_server_name) },
             baseUrl = norm,
             apiToken = apiToken.trim(),
         )

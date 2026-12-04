@@ -17,6 +17,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -127,7 +128,9 @@ class ShareActivity : AppCompatActivity() {
         }
 
         val endpointPath = resolveMetaString(META_ENDPOINT_PATH).ifBlank { "/smart" }
-        val successTemplate = resolveMetaString(META_SUCCESS_TEMPLATE).ifBlank { "Sent to \"%s\"" }
+        val successTemplate = resolveMetaString(META_SUCCESS_TEMPLATE).ifBlank {
+            getString(R.string.share_sent_toast)
+        }
         val streamUri = extractStreamUri(shareIntent)
         if (streamUri != null) {
             activeStagingCount += 1
@@ -217,15 +220,21 @@ class ShareActivity : AppCompatActivity() {
             .build()
 
         WorkManager.getInstance(this).enqueue(req)
-        val serverName = HostStore.getActiveHost(this)?.name?.ifBlank { "Server" } ?: "Server"
-        Toast.makeText(this, toastTemplate.format(serverName), Toast.LENGTH_SHORT).show()
+        val defaultServerName = getString(R.string.default_server_name)
+        val serverName = HostStore.getActiveHost(this)?.name?.ifBlank { defaultServerName } ?: defaultServerName
+        Toast.makeText(this, String.format(Locale.getDefault(), toastTemplate, serverName), Toast.LENGTH_SHORT).show()
     }
 
     private fun resolveMetaString(key: String): String {
         return try {
             val flags = PackageManager.GET_META_DATA
             val info = packageManager.getActivityInfo(componentName, flags)
-            info.metaData?.getString(key).orEmpty()
+            val resId = info.metaData?.getInt(key, 0) ?: 0
+            if (resId != 0) {
+                getString(resId)
+            } else {
+                info.metaData?.getString(key).orEmpty()
+            }
         } catch (_: Exception) {
             ""
         }

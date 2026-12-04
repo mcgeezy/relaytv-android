@@ -15,10 +15,13 @@
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:theme="@style/Theme.RelayTV">
+        android:theme="@style/Theme.RelayTV"
+        tools:ignore="UnusedTranslation"
+        tools:targetApi="33">
 
         <activity
             android:name=".MainActivity"
@@ -57,7 +60,7 @@
                 android:value="/smart" />
             <meta-data
                 android:name="pro.relaytv.SHARE_SUCCESS_TEMPLATE"
-                android:value="@string/share_queue_toast" />
+                android:resource="@string/share_queue_toast" />
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -91,7 +94,7 @@
                 android:value="/play_now" />
             <meta-data
                 android:name="pro.relaytv.SHARE_SUCCESS_TEMPLATE"
-                android:value="@string/share_play_now_toast" />
+                android:resource="@string/share_play_now_toast" />
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>

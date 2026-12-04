@@ -16,6 +16,74 @@ internal object WebBridgePolicy {
     const val DEFAULT_LIGHT_BG: Int = 0xFFEDF2FF.toInt()
     const val LEGACY_FALLBACK_DELAY_MS: Long = 900L
 
+    private val BCP47_TAG_RE = Regex("^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+    private val LEGACY_LANG_ALIASES = mapOf(
+        "iw" to "he",
+        "in" to "id",
+        "ji" to "yi",
+    )
+
+    fun normalizeLanguageTag(rawTag: String?): String? {
+        val cleaned = rawTag?.trim()?.replace('_', '-') ?: return null
+        if (cleaned.isEmpty() || !BCP47_TAG_RE.matches(cleaned)) return null
+        val parts = cleaned.split('-')
+        val rawLang = parts.first().lowercase()
+        if (rawLang == "und") return null
+        val lang = LEGACY_LANG_ALIASES[rawLang] ?: rawLang
+        val normalized = buildList {
+            add(lang)
+            for (index in 1 until parts.size) {
+                val sub = parts[index]
+                when {
+                    sub.length == 4 && sub.all { it.isLetter() } ->
+                        add(sub.first().uppercaseChar() + sub.substring(1).lowercase())
+                    (sub.length == 2 && sub.all { it.isLetter() }) ||
+                        (sub.length == 3 && sub.all { it.isDigit() }) ->
+                        add(sub.uppercase())
+                    else -> add(sub.lowercase())
+                }
+            }
+        }
+        return normalized.joinToString("-")
+    }
+
+    /**
+     * Builds an RFC 9110 `Accept-Language` header reflecting the app's active locale list
+     * (including Android 13+ per-app language selection) without overriding an explicit
+     * `relaytv_lang` cookie or `localStorage` preference inside `/ui`.
+     */
+    fun buildAcceptLanguageHeader(languageTags: Iterable<String>): String? {
+        val ordered = mutableListOf<String>()
+        val seenLower = mutableSetOf<String>()
+
+        fun addCandidate(tag: String) {
+            if (ordered.size >= 10) return
+            val key = tag.lowercase()
+            if (seenLower.add(key)) {
+                ordered.add(tag)
+            }
+        }
+
+        for (raw in languageTags) {
+            val normalized = normalizeLanguageTag(raw) ?: continue
+            addCandidate(normalized)
+            val baseLang = normalized.substringBefore('-')
+            if (baseLang != normalized) {
+                addCandidate(baseLang)
+            }
+        }
+
+        if (ordered.isEmpty()) return null
+        return ordered.mapIndexed { index, tag ->
+            if (index == 0) {
+                tag
+            } else {
+                val qTenths = (10 - index).coerceAtLeast(1)
+                "$tag;q=0.$qTenths"
+            }
+        }.joinToString(",")
+    }
+
     fun isTrustedBridgeOrigin(activeBaseUrl: String?, currentPageUrl: String?): Boolean {
         if (activeBaseUrl.isNullOrBlank() || currentPageUrl.isNullOrBlank()) {
             return false

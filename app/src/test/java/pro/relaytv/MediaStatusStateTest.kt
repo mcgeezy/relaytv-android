@@ -297,6 +297,44 @@ class MediaStatusStateTest {
                 """{"detail":"Dynamic YouTube mixes cannot be imported as a playlist"}""",
             ),
         )
+
+        val localizedStrings = ShareWorker.Companion.ShareMessageStrings(
+            apiTokenRequired = "Se requiere token de API",
+            sendFailedTemplate = "Error al enviar: %s",
+            genericError = "Error",
+            playingNow = "Reproduciendo ahora",
+            enqueued = "Añadido a la cola",
+            importingPlaylistPlay = "Importando lista para reproducir…",
+            importingPlaylistQueue = "Importando lista de reproducción…",
+            sent = "Enviado",
+        )
+        assertEquals(
+            "Reproduciendo ahora",
+            ShareWorker.parseShareResponseMessage(
+                200,
+                true,
+                """{"ok":true,"action":"played"}""",
+                localizedStrings,
+            ),
+        )
+        assertEquals(
+            "Se requiere token de API",
+            ShareWorker.parseShareResponseMessage(
+                401,
+                false,
+                """{"detail":"Unauthorized"}""",
+                localizedStrings,
+            ),
+        )
+        assertEquals(
+            "Error al enviar: Timeout",
+            ShareWorker.parseShareResponseMessage(
+                502,
+                false,
+                """{"detail":"Timeout"}""",
+                localizedStrings,
+            ),
+        )
     }
 
     @Test
