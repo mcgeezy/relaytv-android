@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/mcgeezy/relaytv-android/compare/v1.8.0...v1.9.0) (2027-01-01)
+
+
+### Features
+
+* refresh RelayTV discovery and icon, fix server switching, media recovery and sharing ([#25](https://github.com/mcgeezy/relaytv-android/issues/25)) ([0ef6ffe](https://github.com/mcgeezy/relaytv-android/commit/0ef6ffe9b532173b831f612a3a12d97b787acbd7))
+
 ## [1.8.0](https://github.com/mcgeezy/relaytv-android/compare/v1.7.0...v1.8.0) (2026-12-04)
 
 
