@@ -116,7 +116,7 @@ owns playback, queue advancement, history, and the display runtime.
 1. Install and configure a [RelayTV server](https://github.com/mcgeezy/relaytv).
 2. Download the latest `relaytv-v*.apk` from [GitHub Releases](https://github.com/mcgeezy/relaytv-android/releases).
 3. Allow installation from the browser or file manager you used to download it.
-4. Open RelayTV and tap **Scan LAN**, or tap **Add** to enter a server URL manually (for example `http://10.0.55.2:8787` or `https://tv.example.com`).
+4. Open RelayTV and tap **Scan LAN**, or tap **Add server** to enter a server URL manually (for example `http://10.0.55.2:8787` or `https://tv.example.com`).
 5. Enter the server **API token** only if `RELAYTV_API_TOKEN` is enabled on that server.
 6. Allow the Android **Notifications** prompt (Android 13+) so share results and lock-screen media controls can appear.
 
@@ -159,13 +159,15 @@ Android shows two RelayTV targets whenever you share compatible content or open 
 
 ### LAN discovery (`_relaytv._tcp`)
 
-- **Scan LAN** listens for `_relaytv._tcp` mDNS announcements on your current Wi-Fi broadcast domain (IPv4 and IPv6).
+- **Scan LAN** listens for `_relaytv._tcp` mDNS announcements on your current Wi-Fi broadcast domain (IPv4 and IPv6). Results appear as servers respond. The scan runs for eight seconds and allows an extra 1.5 seconds if address lookups are still pending.
+- New servers are selected by default. Turn off any you want to skip, then tap **Add** to save the selection. Servers marked **Saved** keep their existing names and tokens. After adding several servers, tap one in the server picker to open it.
+- The highlighted card shows the active server. **Online** and **Offline** show the latest health check. Open the three-dot menu on any server to **Edit** or **Remove** it without connecting first.
 - mDNS does not cross routed subnets, isolated guest Wi-Fi, or most VPN tunnels by default. In segmented or remote setups, add the server manually using `host:port` (defaults to `http://`) or a full `http://` / `https://` URL.
 
 ### API token authentication (`RELAYTV_API_TOKEN`)
 
 - Leave **API token** blank for trusted, unauthenticated LAN servers.
-- When `RELAYTV_API_TOKEN` is set on a RelayTV server, add that token to its profile in the Server Picker (**Add** or **Edit**).
+- When `RELAYTV_API_TOKEN` is set on a RelayTV server, add that token to its profile in the Server Picker (**Add server** or **Edit**).
 - The same stored profile token authenticates embedded WebView actions, Android shares, local file uploads, and native lock-screen media controls for that server.
 
 ### Reverse proxies and HTTPS

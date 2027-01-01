@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="discovery_count">
+        <item quantity="one">%d server found</item>
+        <item quantity="other">%d servers found</item>
+    </plurals>
+    <plurals name="discovery_add">
+        <item quantity="one">Add %d server</item>
+        <item quantity="other">Add %d servers</item>
+    </plurals>
+</resources>

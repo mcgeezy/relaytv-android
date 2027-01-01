@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -25,10 +24,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.ArrayAdapter
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -40,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.isVisible
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -96,7 +93,7 @@ class MainActivity : AppCompatActivity() {
     private var lastTopInsetPx = 0
     private var lastRightInsetPx = 0
     private var lastBottomInsetPx = 0
-    private var mdnsScanner: NsdRelayTvScanner? = null
+    private var discoveryDialog: ServerDiscoveryDialog? = null
     private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
     private var serverPickerDialog: BottomSheetDialog? = null
 
@@ -522,7 +519,7 @@ class MainActivity : AppCompatActivity() {
         }
         super.onPause()
         isInForeground = false
-        mdnsScanner?.stop()
+        discoveryDialog?.dismiss()
         unregisterNetworkCallback()
         uiHandler.removeCallbacks(heartbeatRunnable)
     }
@@ -530,7 +527,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
         unregisterNetworkCallback()
-        mdnsScanner?.stop()
+        discoveryDialog?.dismiss()
         serverPickerDialog?.dismiss()
         serverPickerDialog = null
         pendingWebFileCallback?.onReceiveValue(null)
@@ -761,52 +758,28 @@ class MainActivity : AppCompatActivity() {
         return mapOf("Accept-Language" to acceptLanguage)
     }
 
-    private fun upsertDiscoveredServer(server: DiscoveredRelayTvServer): RelayHost {
-        val normalized = HostStore.normalizeBaseUrl(server.baseUrl) ?: server.baseUrl
-        val hosts = HostStore.loadHosts(this)
-        val existing = hosts.firstOrNull {
-            HostStore.normalizeBaseUrl(it.baseUrl) == normalized
-        }
-        return if (existing != null) {
-            existing
-        } else {
-            HostStore.create(this, server.name.ifBlank { getString(R.string.app_name) }, normalized)
-        }
-    }
-
-    private fun showDiscoveredServersDialog(
-        servers: List<DiscoveredRelayTvServer>,
-        onPick: (DiscoveredRelayTvServer) -> Unit,
-    ) {
-        val labels = servers.map { "${it.name}  •  ${it.baseUrl}" }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.discovered_servers))
-            .setItems(labels) { _, which ->
-                val chosen = servers.getOrNull(which) ?: return@setItems
-                onPick(chosen)
-            }
-            .setNegativeButton(R.string.action_cancel, null)
-            .show()
-    }
-
     private fun showServerPicker(force: Boolean = false) {
         if (serverPickerDialog?.isShowing == true) {
             if (!force) return
             serverPickerDialog?.dismiss()
         }
 
-        val view = LayoutInflater.from(this).inflate(R.layout.bottom_sheet_server_picker, null)
-        val sheetRoot = view.findViewById<View>(R.id.serverSheetRoot)
-        val list = view.findViewById<ListView>(R.id.listServers)
-        val btnAdd = view.findViewById<MaterialButton>(R.id.btnAdd)
-        val btnEdit = view.findViewById<MaterialButton>(R.id.btnEdit)
-        val btnRemove = view.findViewById<MaterialButton>(R.id.btnRemove)
-        val btnDiscover = view.findViewById<MaterialButton>(R.id.btnDiscover)
-        val btnExit = view.findViewById<MaterialButton>(R.id.btnExit)
-        val btnSheetReload = view.findViewById<MaterialButton>(R.id.btnSheetReload)
-        val btnSheetSettings = view.findViewById<MaterialButton>(R.id.btnSheetSettings)
-        val btnSheetPrivacy = view.findViewById<MaterialButton>(R.id.btnSheetPrivacy)
-        val txtActiveServer = view.findViewById<TextView>(R.id.txtActiveServer)
+        val dialog = BottomSheetDialog(this, R.style.ThemeOverlay_RelayTV_BottomSheetDialog)
+        dialog.setContentView(R.layout.bottom_sheet_server_picker)
+        dialog.setCancelable(!force)
+        dialog.setCanceledOnTouchOutside(!force)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.isDraggable = !force
+
+        val sheetRoot = checkNotNull(dialog.findViewById<ViewGroup>(R.id.serverSheetRoot))
+        val subtitle = sheetRoot.findViewById<TextView>(R.id.txtPickerSubtitle)
+        val btnAdd = sheetRoot.findViewById<MaterialButton>(R.id.btnAdd)
+        val btnDiscover = sheetRoot.findViewById<MaterialButton>(R.id.btnDiscover)
+        val btnExit = sheetRoot.findViewById<MaterialButton>(R.id.btnExit)
+        val btnSheetReload = sheetRoot.findViewById<View>(R.id.btnSheetReload)
+        val btnSheetSettings = sheetRoot.findViewById<MaterialButton>(R.id.btnSheetSettings)
+        val btnSheetPrivacy = sheetRoot.findViewById<MaterialButton>(R.id.btnSheetPrivacy)
 
         val initialSheetBottomPadding = sheetRoot.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(sheetRoot) { v: View, insets: WindowInsetsCompat ->
@@ -820,118 +793,24 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        val hostStatuses = mutableMapOf<String, String>()
-        val statusChecksInFlight = mutableSetOf<String>()
-        lateinit var refresh: (String?) -> Unit
-
-        fun selectedHostIdFromList(): String? {
-            val hosts = HostStore.loadHosts(this)
-            val pos = list.checkedItemPosition
-            return hosts.getOrNull(pos)?.id
-        }
-
-        fun renderActiveServer(selectionId: String?) {
-            val hosts = HostStore.loadHosts(this)
-            val active = hosts.firstOrNull { it.id == selectionId }
-                ?: hosts.firstOrNull { it.id == HostStore.getActiveHostId(this) }
-                ?: hosts.firstOrNull()
-            txtActiveServer.text = if (active != null) {
-                val tokenStatus = if (active.apiToken.isNotBlank()) {
-                    "\n${getString(R.string.api_token_configured)}"
-                } else {
-                    ""
-                }
-                "${active.name}\n${active.baseUrl}$tokenStatus"
-            } else {
-                getString(R.string.no_server_selected)
-            }
-        }
-
-        fun statusLabelFor(host: RelayHost): String {
-            return hostStatuses[host.id] ?: getString(R.string.status_checking)
-        }
-
-        fun scheduleHostStatusCheck(host: RelayHost) {
-            if (statusChecksInFlight.contains(host.id)) return
-            if (hostStatuses.containsKey(host.id)) return
-            statusChecksInFlight.add(host.id)
-            hostStatuses[host.id] = getString(R.string.status_checking)
-
-            val req = Net.get(host.baseUrl.trimEnd('/') + "/health")
-            Net.client.newCall(req).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    runOnUiThread {
-                        statusChecksInFlight.remove(host.id)
-                        hostStatuses[host.id] = getString(R.string.status_offline)
-                        refresh(selectedHostIdFromList() ?: HostStore.getActiveHostId(this@MainActivity))
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val ok = response.use { it.isSuccessful }
-                    runOnUiThread {
-                        statusChecksInFlight.remove(host.id)
-                        hostStatuses[host.id] = if (ok) {
-                            getString(R.string.status_online)
-                        } else {
-                            getString(R.string.status_offline)
-                        }
-                        refresh(selectedHostIdFromList() ?: HostStore.getActiveHostId(this@MainActivity))
-                    }
-                }
-            })
-        }
-
-        val dialog = BottomSheetDialog(this, R.style.ThemeOverlay_RelayTV_BottomSheetDialog)
-        dialog.setContentView(view)
-        dialog.setCancelable(!force)
-        dialog.setCanceledOnTouchOutside(!force)
-        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
-        dialog.behavior.skipCollapsed = true
-        dialog.behavior.isDraggable = !force
-
-        refresh = { selectionIdInput ->
-            val selectionId = selectionIdInput ?: HostStore.getActiveHostId(this)
+        lateinit var rows: ServerPickerRows
+        fun refresh() {
             val hosts = HostStore.loadHosts(this)
             val activeId = HostStore.getActiveHostId(this)
-            val labels = hosts.map { host ->
-                val prefix = if (host.id == activeId) {
-                    getString(R.string.status_active_prefix) + " • "
-                } else {
-                    ""
-                }
-                val tokenStatus = if (host.apiToken.isNotBlank()) {
-                    " • ${getString(R.string.status_token)}"
-                } else {
-                    ""
-                }
-                "${host.name}  •  ${prefix}${statusLabelFor(host)}$tokenStatus\n${host.baseUrl}"
-            }
-            list.adapter = ArrayAdapter(this, R.layout.item_server_picker_choice, android.R.id.text1, labels)
-            list.choiceMode = ListView.CHOICE_MODE_SINGLE
-            val idx = hosts.indexOfFirst { it.id == selectionId }.let { if (it >= 0) it else 0 }
-            if (hosts.isNotEmpty()) list.setItemChecked(idx, true)
-            btnEdit.isEnabled = hosts.isNotEmpty()
-            btnRemove.isEnabled = hosts.isNotEmpty()
-            btnSheetReload.isEnabled = hosts.isNotEmpty()
-            btnSheetReload.alpha = if (hosts.isNotEmpty()) 1.0f else 0.4f
-            btnExit.visibility = if (force) View.VISIBLE else View.GONE
-            renderActiveServer(selectionId)
-            hosts.forEach { scheduleHostStatusCheck(it) }
+            subtitle.setText(if (hosts.isEmpty()) R.string.no_server_selected else R.string.server_picker_subtitle)
+            btnSheetReload.isVisible = hosts.any { it.id == activeId }
+            rows.show(hosts, activeId)
         }
 
-        refresh(HostStore.getActiveHostId(this))
-        btnDiscover.text = getString(R.string.scan_lan)
-
         dialog.setOnDismissListener {
-            mdnsScanner?.stop()
-            btnDiscover.text = getString(R.string.scan_lan)
-            btnDiscover.isEnabled = true
+            rows.clear()
             if (serverPickerDialog === dialog) {
+                discoveryDialog?.dismiss()
                 serverPickerDialog = null
             }
         }
 
+        btnExit.isVisible = force
         btnExit.setOnClickListener {
             dialog.dismiss()
             if (force && (HostStore.getActiveBaseUrl(this).isNullOrBlank() || !initialLoadComplete)) {
@@ -955,81 +834,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnDiscover.setOnClickListener {
-            btnDiscover.isEnabled = false
-            btnDiscover.text = getString(R.string.scanning_lan)
+            if (discoveryDialog?.isShowing == true) return@setOnClickListener
+            val scan = ServerDiscoveryDialog(this) { selected ->
+                val saved = HostStore.loadHosts(this)
+                val added = HostStore.newDiscoveredHosts(saved, selected)
+                if (added.isNotEmpty()) HostStore.saveHosts(this, saved + added)
 
-            val scanner = mdnsScanner ?: NsdRelayTvScanner(this).also { mdnsScanner = it }
-            scanner.scan(callback = object : NsdRelayTvScanner.Callback {
-                override fun onUpdate(servers: List<DiscoveredRelayTvServer>) = Unit
-
-                override fun onFinished(servers: List<DiscoveredRelayTvServer>) {
-                    btnDiscover.text = getString(R.string.scan_lan)
-                    btnDiscover.isEnabled = true
-                    if (!dialog.isShowing) return
-                    if (servers.isEmpty()) {
-                        Toast.makeText(this@MainActivity, getString(R.string.discovery_none), Toast.LENGTH_SHORT).show()
-                        return
-                    }
-                    showDiscoveredServersDialog(servers) { selected ->
-                        val host = upsertDiscoveredServer(selected)
-                        activateHost(host)
-                        hostStatuses.remove(host.id)
-                        statusChecksInFlight.remove(host.id)
-                        refresh(host.id)
-                        loadServerBase(host.baseUrl, forcePickerOnFailure = false, manualRefresh = false)
-                        dialog.dismiss()
-                    }
+                if (saved.isEmpty() && added.size == 1) {
+                    val host = added.single()
+                    activateHost(host)
+                    loadServerBase(host.baseUrl, forcePickerOnFailure = true, manualRefresh = false)
+                    dialog.dismiss()
+                } else {
+                    refresh()
                 }
-
-                override fun onError(message: String) {
-                    btnDiscover.text = getString(R.string.scan_lan)
-                    btnDiscover.isEnabled = true
-                    if (!dialog.isShowing) return
-                    val msg = message.ifBlank { getString(R.string.discovery_failed) }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                }
-            })
-        }
-
-        list.setOnItemClickListener { _, _, position, _ ->
-            val hosts = HostStore.loadHosts(this)
-            val chosen = hosts.getOrNull(position) ?: return@setOnItemClickListener
-            activateHost(chosen)
-            renderActiveServer(chosen.id)
-            loadServerBase(chosen.baseUrl, forcePickerOnFailure = true, manualRefresh = false)
-            dialog.dismiss()
+            }
+            discoveryDialog = scan
+            scan.setOnDismissListener {
+                sheetRoot.visibility = View.VISIBLE
+                if (discoveryDialog === scan) discoveryDialog = null
+            }
+            sheetRoot.visibility = View.INVISIBLE
+            scan.show()
         }
 
         fun showAddEdit(existing: RelayHost? = null) {
-            val nameInput = EditText(this).apply {
-                hint = getString(R.string.server_name)
-                setText(existing?.name ?: "")
-            }
-            val urlInput = EditText(this).apply {
-                hint = getString(R.string.server_url)
-                setText(existing?.baseUrl ?: "")
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                setSingleLine(true)
-            }
-            val tokenInput = EditText(this).apply {
-                hint = getString(R.string.server_api_token)
-                setText(existing?.apiToken ?: "")
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setSingleLine(true)
-            }
+            val builder = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_RelayTV_ServerDialog)
+            val form = LayoutInflater.from(builder.context).inflate(R.layout.dialog_server_profile, sheetRoot, false)
+            val nameInput = form.findViewById<EditText>(R.id.profileName)
+            val urlInput = form.findViewById<EditText>(R.id.profileUrl)
+            val tokenInput = form.findViewById<EditText>(R.id.profileToken)
+            nameInput.setText(existing?.name.orEmpty())
+            urlInput.setText(existing?.baseUrl.orEmpty())
+            tokenInput.setText(existing?.apiToken.orEmpty())
 
-            val container = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                val pad = (16 * resources.displayMetrics.density).toInt()
-                setPadding(pad, (8 * resources.displayMetrics.density).toInt(), pad, 0)
-                addView(nameInput)
-                addView(urlInput)
-                addView(tokenInput)
-            }
-
-            val dlg = MaterialAlertDialogBuilder(this)
+            val dlg = builder
                 .setTitle(if (existing == null) getString(R.string.add_server) else getString(R.string.edit_server))
-                .setView(container)
+                .setView(form)
                 .setNegativeButton(R.string.action_cancel, null)
                 // We override the positive click to keep the dialog open on validation errors.
                 .setPositiveButton(R.string.action_save, null)
@@ -1131,12 +972,14 @@ class MainActivity : AppCompatActivity() {
                                         updated
                                     }
 
-                                    activateHost(host)
-                                    hostStatuses.remove(host.id)
-                                    statusChecksInFlight.remove(host.id)
-                                    refresh(host.id)
-                                    syncWebViewApiToken(web, web.url.orEmpty())
                                     dlg.dismiss()
+                                    if (existing != null && existing.id != HostStore.getActiveHostId(this@MainActivity)) {
+                                        refresh()
+                                        return@runOnUiThread
+                                    }
+                                    activateHost(host)
+                                    refresh()
+                                    syncWebViewApiToken(web, web.url.orEmpty())
                                     if (wasWithoutServer || force) {
                                         loadServerBase(host.baseUrl, forcePickerOnFailure = false, manualRefresh = false)
                                         dialog.dismiss()
@@ -1153,30 +996,30 @@ class MainActivity : AppCompatActivity() {
 
         btnAdd.setOnClickListener { showAddEdit(null) }
 
-        btnEdit.setOnClickListener {
-            val hosts = HostStore.loadHosts(this)
-            val pos = list.checkedItemPosition.coerceAtLeast(0)
-            val existing = hosts.getOrNull(pos) ?: return@setOnClickListener
-            showAddEdit(existing)
-        }
-
-        btnRemove.setOnClickListener {
-            val hosts = HostStore.loadHosts(this)
-            val pos = list.checkedItemPosition.coerceAtLeast(0)
-            val existing = hosts.getOrNull(pos) ?: return@setOnClickListener
-            MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.remove_server))
-                .setMessage(getString(R.string.remove_server_confirm_message, existing.name))
+        fun confirmRemove(host: RelayHost) {
+            MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_RelayTV_ServerDialog)
+                .setTitle(R.string.remove_server)
+                .setMessage(getString(R.string.remove_server_confirm_message, host.name))
                 .setNegativeButton(R.string.action_cancel, null)
                 .setPositiveButton(R.string.action_remove) { _, _ ->
-                    HostStore.remove(this, existing.id)
+                    HostStore.remove(this, host.id)
                     ensureMediaControlService()
-                    hostStatuses.remove(existing.id)
-                    refresh(HostStore.getActiveHostId(this))
+                    refresh()
                 }
                 .show()
         }
 
+        rows = ServerPickerRows(
+            sheetRoot.findViewById(R.id.listServers),
+            onPick = { host ->
+                activateHost(host)
+                loadServerBase(host.baseUrl, forcePickerOnFailure = true, manualRefresh = false)
+                dialog.dismiss()
+            },
+            onEdit = ::showAddEdit,
+            onRemove = ::confirmRemove,
+        )
+        refresh()
         serverPickerDialog = dialog
         dialog.show()
     }

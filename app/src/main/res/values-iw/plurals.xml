@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="discovery_count">
+        <item quantity="one">נמצא שרת אחד</item>
+        <item quantity="two">נמצאו שני שרתים</item>
+        <item quantity="other">נמצאו %d שרתים</item>
+    </plurals>
+    <plurals name="discovery_add">
+        <item quantity="one">הוספת שרת אחד</item>
+        <item quantity="two">הוספת שני שרתים</item>
+        <item quantity="other">הוספת %d שרתים</item>
+    </plurals>
+</resources>

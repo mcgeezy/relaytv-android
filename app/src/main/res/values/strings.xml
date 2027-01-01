@@ -2,14 +2,13 @@
 <resources>
     <string name="app_name" translatable="false">RelayTV</string>
     <string name="privacy_policy_url" translatable="false">https://github.com/mcgeezy/relaytv-android/blob/main/docs/PRIVACY_POLICY.md</string>
-    <string name="bullet_separator" translatable="false">·</string>
 
     <string name="servers">Servers</string>
     <string name="add_server">Add server</string>
     <string name="edit_server">Edit server</string>
     <string name="remove_server">Remove server</string>
     <string name="remove_server_confirm_message">Remove %s?</string>
-    <string name="select_server">Select RelayTV server</string>
+    <string name="select_server">RelayTV servers</string>
     <string name="default_server_name">Server</string>
     <string name="server_name">Name</string>
     <string name="server_url">Base URL</string>
@@ -26,16 +25,24 @@
     <string name="select_file">Select file</string>
     <string name="file_picker_open_failed">Couldn\'t open file picker.</string>
     <string name="scan_lan">Scan LAN</string>
-    <string name="scanning_lan">Scanning LAN…</string>
-    <string name="discovered_servers">Discovered RelayTV Servers</string>
+    <string name="scanning_lan">Scanning your network…</string>
+    <string name="discovery_title">Find servers</string>
+    <string name="discovery_complete">Scan complete</string>
+    <string name="discovery_rescan">Scan again</string>
+    <string name="discovery_saved">Saved</string>
+    <string name="discovery_all_saved">All servers are already saved.</string>
+    <string name="discovery_select_all">Select all</string>
+    <string name="discovery_deselect_all">Deselect all</string>
+    <string name="discovery_toggle">%1$s, %2$s</string>
+    <string name="discovery_add_selected">Add selected</string>
     <string name="discovery_none">No RelayTV servers found on your network.</string>
     <string name="discovery_failed">LAN discovery failed.</string>
     <string name="discovery_unable_to_start">Unable to start LAN discovery.</string>
     <string name="discovery_start_failed_code">mDNS discovery failed to start (%d)</string>
     <string name="discovery_stop_failed_code">mDNS discovery failed to stop cleanly (%d)</string>
-    <string name="server_picker_subtitle">Choose a server. Health status updates automatically.</string>
-    <string name="active_server">Active server</string>
-    <string name="no_server_selected">No server selected</string>
+    <string name="server_picker_subtitle">Tap a server to connect.</string>
+    <string name="server_actions">Manage %1$s</string>
+    <string name="no_server_selected">Scan your network or add a server by address.</string>
     <string name="status_online">Online</string>
     <string name="status_offline">Offline</string>
     <string name="status_checking">Checking…</string>
@@ -77,7 +84,6 @@
     <string name="media_controls_summary">Show system media controls (lock screen and quick settings) for playback on the active server</string>
     <string name="settings_manage_servers">Manage servers</string>
     <string name="settings_manage_servers_summary">Add, edit, or switch RelayTV servers</string>
-    <string name="action_add">Add</string>
     <string name="action_edit">Edit</string>
     <string name="action_remove">Remove</string>
     <string name="action_save">Save</string>

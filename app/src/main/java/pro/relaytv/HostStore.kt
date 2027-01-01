@@ -161,6 +161,18 @@ object HostStore {
         }
     }
 
+    internal fun newDiscoveredHosts(
+        saved: List<RelayHost>,
+        selected: List<DiscoveredRelayTvServer>,
+    ): List<RelayHost> {
+        val urls = saved.mapNotNullTo(mutableSetOf()) { normalizeBaseUrl(it.baseUrl) }
+        return selected.mapNotNull { server ->
+            val url = normalizeBaseUrl(server.baseUrl) ?: return@mapNotNull null
+            if (!urls.add(url)) return@mapNotNull null
+            RelayHost(UUID.randomUUID().toString(), server.name.ifBlank { "RelayTV" }, url)
+        }
+    }
+
     fun create(ctx: Context, name: String, baseUrl: String, apiToken: String = ""): RelayHost {
         val norm = normalizeBaseUrl(baseUrl) ?: ""
         val host = RelayHost(

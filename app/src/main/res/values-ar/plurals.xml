@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="discovery_count">
+        <item quantity="zero">لم يتم العثور على خوادم</item>
+        <item quantity="one">تم العثور على خادم واحد</item>
+        <item quantity="two">تم العثور على خادمين</item>
+        <item quantity="few">تم العثور على %d خوادم</item>
+        <item quantity="many">تم العثور على %d خادمًا</item>
+        <item quantity="other">تم العثور على %d خادم</item>
+    </plurals>
+    <plurals name="discovery_add">
+        <item quantity="zero">لا خوادم لإضافتها</item>
+        <item quantity="one">إضافة خادم واحد</item>
+        <item quantity="two">إضافة خادمين</item>
+        <item quantity="few">إضافة %d خوادم</item>
+        <item quantity="many">إضافة %d خادمًا</item>
+        <item quantity="other">إضافة %d خادم</item>
+    </plurals>
+</resources>
