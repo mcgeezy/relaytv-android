@@ -13,11 +13,15 @@ internal class RemoteNavigation {
     var pickerRequired = true
         private set
     private var probe: Call? = null
+    private var confirmed = false
 
     fun navigate(target: RelayHost?) {
         generation++
         probe?.cancel()
         probe = null
+        // Even a same-host reload replaces the WebView. Only a confirmed page can
+        // retry heartbeat failures in place without leaving a blank screen.
+        confirmed = false
         host = target
         failures = 0
         pickerRequired = target == null
@@ -32,12 +36,13 @@ internal class RemoteNavigation {
         return Net.client.newCall(Net.get("${target.baseUrl}/health")).also { probe = it }
     }
 
-    fun complete(call: Call, healthy: Boolean, requirePickerOnFailure: Boolean): Boolean {
+    fun complete(call: Call, healthy: Boolean): Boolean {
         // OkHttp also cancels on timeout. Only superseded calls lose ownership.
         if (probe !== call) return false
         probe = null
         failures = if (healthy) 0 else failures + 1
-        pickerRequired = !healthy && requirePickerOnFailure
+        if (healthy) confirmed = true
+        pickerRequired = !confirmed
         return true
     }
 }

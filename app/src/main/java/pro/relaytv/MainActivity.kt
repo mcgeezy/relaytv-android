@@ -85,7 +85,7 @@ class MainActivity : AppCompatActivity() {
     private val navigation = RemoteNavigation()
     private var lastServiceStartMs = 0L
     private var mainFrameFailed = false
-    private var networkCallbackRegistered = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var isInForeground = false
     private var bridgeReady = false
     private var serverOffline = false
@@ -104,12 +104,6 @@ class MainActivity : AppCompatActivity() {
         if (!bridgeReady) {
             legacyGraceElapsed = true
             updateFallbackPill()
-        }
-    }
-
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            runOnUiThread { scheduleHeartbeat(500) }
         }
     }
 
@@ -210,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         val host = HostStore.getActiveHost(this)
-        if (host != null) navigate(host, forcePickerOnFailure = true)
+        if (host != null) navigate(host)
         if (openServers || host == null) showServerPicker()
     }
 
@@ -487,7 +481,7 @@ class MainActivity : AppCompatActivity() {
         }
         registerNetworkCallback()
         val selected = HostStore.getActiveHost(this)
-        if (selected != navigation.host) navigate(selected, forcePickerOnFailure = true)
+        if (selected != navigation.host) navigate(selected)
         if (navigation.pickerRequired) showServerPicker()
         if (selected != null) {
             ensureMediaControlService()
@@ -512,7 +506,7 @@ class MainActivity : AppCompatActivity() {
         val previous = navigation.host
         val selected = HostStore.update(this, change)
         if (selected != previous || explicitPick) {
-            navigate(selected, forcePickerOnFailure = explicitPick || previous == null)
+            navigate(selected)
             if (selected != previous) ensureMediaControlService()
         }
     }
@@ -550,11 +544,7 @@ class MainActivity : AppCompatActivity() {
         web.destroy()
     }
 
-    private fun navigate(
-        host: RelayHost?,
-        forcePickerOnFailure: Boolean = false,
-        manualRefresh: Boolean = false,
-    ) {
+    private fun navigate(host: RelayHost?, manualRefresh: Boolean = false) {
         val replacePage = navigation.host != null
         navigation.navigate(host)
         uiHandler.removeCallbacks(heartbeatRunnable)
@@ -578,7 +568,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         configureWebView()
-        probeServerHealth(forcePickerOnFailure, manualRefresh)
+        probeServerHealth(manualRefresh)
     }
 
     private fun syncWebViewApiToken(view: WebView, pageUrl: String) {
@@ -594,7 +584,7 @@ class MainActivity : AppCompatActivity() {
         view.evaluateJavascript(script, null)
     }
 
-    private fun probeServerHealth(forcePickerOnFailure: Boolean = false, manualRefresh: Boolean = false) {
+    private fun probeServerHealth(manualRefresh: Boolean = false) {
         val call = navigation.beginProbe() ?: return
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = complete(false)
@@ -607,7 +597,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val recovered = navigation.failures > 0
-                    if (!navigation.complete(call, healthy, forcePickerOnFailure)) return@runOnUiThread
+                    if (!navigation.complete(call, healthy)) return@runOnUiThread
                     if (!healthy) {
                         onServerHealthFailed(manualRefresh)
                         return@runOnUiThread
@@ -642,14 +632,13 @@ class MainActivity : AppCompatActivity() {
         updateFallbackPill()
 
         if (navigation.pickerRequired) {
-            Toast.makeText(this, getString(R.string.server_unreachable_switch), Toast.LENGTH_LONG).show()
+            val message = if (manualRefresh) R.string.server_unreachable_now else R.string.server_unreachable_switch
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             showServerPicker()
             return
         }
 
-        if (manualRefresh) {
-            Toast.makeText(this, getString(R.string.server_unreachable_now), Toast.LENGTH_SHORT).show()
-        } else if (navigation.failures == 1) {
+        if (navigation.failures == 1) {
             Toast.makeText(this, getString(R.string.connection_lost_retrying), Toast.LENGTH_SHORT).show()
         }
         scheduleHeartbeat(nextRetryDelayMs())
@@ -672,17 +661,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun registerNetworkCallback() {
-        if (networkCallbackRegistered) return
+        if (networkCallback != null) return
         runCatching {
-            connectivityManager.registerDefaultNetworkCallback(networkCallback)
-            networkCallbackRegistered = true
+            // Android immediately reports the current default. Keep the existing heartbeat
+            // unless we actually switch networks or reconnect after losing the default.
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private var current = connectivityManager.activeNetwork
+
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        if (networkCallback !== this || current == network) return@runOnUiThread
+                        current = network
+                        scheduleHeartbeat(500)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    runOnUiThread { if (current == network) current = null }
+                }
+            }
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
         }
     }
 
     private fun unregisterNetworkCallback() {
-        if (!networkCallbackRegistered) return
-        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
-        networkCallbackRegistered = false
+        val callback = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivityManager.unregisterNetworkCallback(callback) }
     }
 
     // Passes normalized Accept-Language (e.g. legacy Android iw -> he) on the initial
