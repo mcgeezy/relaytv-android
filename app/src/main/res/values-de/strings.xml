@@ -48,9 +48,9 @@
     <string name="status_token">Token</string>
     <string name="share_queue_label">Einreihen</string>
     <string name="share_play_now_label">Abspielen</string>
-    <string name="share_sent_toast">An „%s“ gesendet</string>
-    <string name="share_queue_toast">Auf „%s“ eingereiht</string>
-    <string name="share_play_now_toast">Wird jetzt auf „%s“ abgespielt</string>
+    <string name="share_sent_toast">Wird an %s gesendet…</string>
+    <string name="share_queue_toast">Wird an die Warteschlange auf %s gesendet…</string>
+    <string name="share_play_now_toast">Wird zur Wiedergabe an %s gesendet…</string>
     <string name="share_media_queue_started">Medien werden auf „%s“ hochgeladen</string>
     <string name="share_media_play_started">Medien werden zur Wiedergabe auf „%s“ hochgeladen</string>
     <string name="share_media_unsupported">Nicht unterstützte Mediendatei. RelayTV akzeptiert derzeit Uploads als MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 oder WebM.</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">Playlist wird zur Wiedergabe importiert…</string>
     <string name="share_status_importing_playlist">Playlist wird importiert…</string>
     <string name="share_status_sent">Gesendet</string>
-    <string name="share_status_sent_processing">Gesendet (wird verarbeitet)</string>
+    <string name="share_status_uncertain">Empfang unbestätigt. Vor erneutem Senden RelayTV prüfen.</string>
     <string name="share_file_unavailable">Die geteilte Mediendatei ist nicht mehr verfügbar</string>
     <string name="share_upload_enqueue_failed">Hochladen in die Warteschlange fehlgeschlagen</string>
     <string name="share_upload_play_failed">Hochladen zur Wiedergabe fehlgeschlagen</string>

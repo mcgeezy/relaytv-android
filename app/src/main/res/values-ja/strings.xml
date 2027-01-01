@@ -48,9 +48,9 @@
     <string name="status_token">トークン</string>
     <string name="share_queue_label">キュー</string>
     <string name="share_play_now_label">再生</string>
-    <string name="share_sent_toast">「%s」に送信しました</string>
-    <string name="share_queue_toast">「%s」のキューに追加しました</string>
-    <string name="share_play_now_toast">「%s」で再生を開始しました</string>
+    <string name="share_sent_toast">「%s」に送信中…</string>
+    <string name="share_queue_toast">「%s」のキューに送信中…</string>
+    <string name="share_play_now_toast">「%s」で再生するため送信中…</string>
     <string name="share_media_queue_started">「%s」にメディアをアップロード中</string>
     <string name="share_media_play_started">「%s」で再生するためメディアをアップロード中</string>
     <string name="share_media_unsupported">未対応の共有メディアです。現在 RelayTV は MP3、M4A、AAC、WAV、FLAC、OGG、OPUS、MP4、WebM のアップロードに対応しています。</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">再生用にプレイリストをインポート中…</string>
     <string name="share_status_importing_playlist">プレイリストをインポート中…</string>
     <string name="share_status_sent">送信済み</string>
-    <string name="share_status_sent_processing">送信済み (処理中)</string>
+    <string name="share_status_uncertain">送信を確認できません。再送信する前にRelayTVをご確認ください。</string>
     <string name="share_file_unavailable">共有されたメディアファイルは利用できなくなりました</string>
     <string name="share_upload_enqueue_failed">キューへのアップロードに失敗しました</string>
     <string name="share_upload_play_failed">再生用のアップロードに失敗しました</string>

@@ -48,9 +48,9 @@
     <string name="status_token">Token</string>
     <string name="share_queue_label">Fila</string>
     <string name="share_play_now_label">Reproduzir</string>
-    <string name="share_sent_toast">Enviado para \\"%s\\"</string>
-    <string name="share_queue_toast">Na fila em \\"%s\\"</string>
-    <string name="share_play_now_toast">Reproduzindo agora em \\"%s\\"</string>
+    <string name="share_sent_toast">Enviando para %s…</string>
+    <string name="share_queue_toast">Enviando para a fila de %s…</string>
+    <string name="share_play_now_toast">Enviando para reprodução em %s…</string>
     <string name="share_media_queue_started">Enviando mídia para \\"%s\\"</string>
     <string name="share_media_play_started">Enviando mídia para reprodução em \\"%s\\"</string>
     <string name="share_media_unsupported">Mídia compartilhada não suportada. No momento, o RelayTV aceita envios em MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 ou WebM.</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">Importando playlist para reproduzir…</string>
     <string name="share_status_importing_playlist">Importando playlist…</string>
     <string name="share_status_sent">Enviado</string>
-    <string name="share_status_sent_processing">Enviado (processando)</string>
+    <string name="share_status_uncertain">Entrega não confirmada. Verifique o RelayTV antes de enviar novamente.</string>
     <string name="share_file_unavailable">O arquivo de mídia compartilhado não está mais disponível</string>
     <string name="share_upload_enqueue_failed">Falha no envio para a fila</string>
     <string name="share_upload_play_failed">Falha no envio para reprodução</string>

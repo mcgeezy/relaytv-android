@@ -48,9 +48,9 @@
     <string name="status_token">Token</string>
     <string name="share_queue_label">Kolejkuj</string>
     <string name="share_play_now_label">Odtwórz</string>
-    <string name="share_sent_toast">Wysłano do „%s”</string>
-    <string name="share_queue_toast">Dodano do kolejki na „%s”</string>
-    <string name="share_play_now_toast">Teraz odtwarzane na „%s”</string>
+    <string name="share_sent_toast">Wysyłanie do %s…</string>
+    <string name="share_queue_toast">Wysyłanie do kolejki na %s…</string>
+    <string name="share_play_now_toast">Wysyłanie do odtworzenia na %s…</string>
     <string name="share_media_queue_started">Przesyłanie multimediów do „%s”</string>
     <string name="share_media_play_started">Przesyłanie multimediów do odtworzenia na „%s”</string>
     <string name="share_media_unsupported">Nieobsługiwany plik multimedialny. RelayTV obsługuje obecnie przesyłanie plików MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 oraz WebM.</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">Importowanie listy do odtworzenia…</string>
     <string name="share_status_importing_playlist">Importowanie listy odtwarzania…</string>
     <string name="share_status_sent">Wysłano</string>
-    <string name="share_status_sent_processing">Wysłano (przetwarzanie)</string>
+    <string name="share_status_uncertain">Nie potwierdzono dostarczenia. Sprawdź RelayTV przed ponownym wysłaniem.</string>
     <string name="share_file_unavailable">Udostępniony plik multimedialny nie jest już dostępny</string>
     <string name="share_upload_enqueue_failed">Przesyłanie do kolejki nie powiodło się</string>
     <string name="share_upload_play_failed">Przesyłanie do odtworzenia nie powiodło się</string>

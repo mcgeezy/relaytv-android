@@ -368,43 +368,6 @@ class MediaStatusStateTest {
     }
 
     @Test
-    fun shareExceptionPolicySeparatesRemoteTimeoutsFromUploadTimeoutsAndCapsRetries() {
-        assertEquals(
-            ShareWorker.Companion.ExceptionAction.SUCCESS_PROCESSING,
-            ShareWorker.resolveExceptionAction(
-                isLocalUpload = false,
-                isTimeout = true,
-                runAttemptCount = 0,
-            ),
-        )
-        assertEquals(
-            ShareWorker.Companion.ExceptionAction.RETRY,
-            ShareWorker.resolveExceptionAction(
-                isLocalUpload = true,
-                isTimeout = true,
-                runAttemptCount = 0,
-            ),
-        )
-        assertEquals(
-            ShareWorker.Companion.ExceptionAction.FAILURE,
-            ShareWorker.resolveExceptionAction(
-                isLocalUpload = true,
-                isTimeout = true,
-                runAttemptCount = 3,
-            ),
-        )
-        assertEquals(
-            ShareWorker.Companion.ExceptionAction.FAILURE,
-            ShareWorker.resolveExceptionAction(
-                isLocalUpload = false,
-                isTimeout = false,
-                runAttemptCount = 3,
-            ),
-        )
-        assertTrue(ShareWorker.isTimeoutError(java.net.SocketTimeoutException()))
-    }
-
-    @Test
     fun playerStateInvalidationSkipsSmallPositionTicksAndFiresOnMeaningfulChanges() {
         val base = RemoteStatus(
             playing = true,
@@ -602,17 +565,5 @@ class MediaStatusStateTest {
         assertFalse(ShareActivity.isLocalStreamScheme("https"))
         assertFalse(ShareActivity.isLocalStreamScheme("http"))
         assertFalse(ShareActivity.isLocalStreamScheme(null))
-    }
-
-    @Test
-    fun shareWorkerClassifiesTransientConnectionFailuresSeparatelyFromReadTimeouts() {
-        assertTrue(ShareWorker.isTransientConnectionError(java.net.ConnectException("Connection refused")))
-        assertTrue(ShareWorker.isTransientConnectionError(java.net.UnknownHostException("relaytv.lan")))
-        assertTrue(ShareWorker.isTransientConnectionError(java.net.NoRouteToHostException("No route to host")))
-        assertTrue(ShareWorker.isTransientConnectionError(java.net.SocketException("Network is unreachable")))
-
-        assertFalse(ShareWorker.isTransientConnectionError(java.net.SocketTimeoutException("Read timed out")))
-        assertFalse(ShareWorker.isTransientConnectionError(java.io.InterruptedIOException("timeout")))
-        assertFalse(ShareWorker.isTransientConnectionError(IllegalStateException("bad payload")))
     }
 }

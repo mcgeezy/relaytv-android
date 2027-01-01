@@ -48,9 +48,9 @@
     <string name="status_token">رمز</string>
     <string name="share_queue_label">قائمة الانتظار</string>
     <string name="share_play_now_label">تشغيل</string>
-    <string name="share_sent_toast">تم الإرسال إلى «%s»</string>
-    <string name="share_queue_toast">تمت الإضافة إلى قائمة الانتظار على «%s»</string>
-    <string name="share_play_now_toast">قيد التشغيل الآن على «%s»</string>
+    <string name="share_sent_toast">جارٍ الإرسال إلى %s…</string>
+    <string name="share_queue_toast">جارٍ الإرسال إلى قائمة الانتظار على %s…</string>
+    <string name="share_play_now_toast">جارٍ الإرسال للتشغيل على %s…</string>
     <string name="share_media_queue_started">جاري رفع الوسائط إلى «%s»</string>
     <string name="share_media_play_started">جاري رفع الوسائط للتشغيل على «%s»</string>
     <string name="share_media_unsupported">وسائط مشاركة غير مدعومة. يقبل RelayTV حاليًا ملفات MP3 أو M4A أو AAC أو WAV أو FLAC أو OGG أو OPUS أو MP4 أو WebM.</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">جاري استيراد قائمة التشغيل لبدء التشغيل…</string>
     <string name="share_status_importing_playlist">جاري استيراد قائمة التشغيل…</string>
     <string name="share_status_sent">تم الإرسال</string>
-    <string name="share_status_sent_processing">تم الإرسال (قيد المعالجة)</string>
+    <string name="share_status_uncertain">لم يتم تأكيد الوصول. تحقّق من RelayTV قبل إعادة الإرسال.</string>
     <string name="share_file_unavailable">لم يعد ملف الوسائط المشارك متاحًا</string>
     <string name="share_upload_enqueue_failed">فشل الرفع إلى قائمة الانتظار</string>
     <string name="share_upload_play_failed">فشل الرفع للتشغيل</string>

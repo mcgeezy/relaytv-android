@@ -48,9 +48,9 @@
     <string name="status_token">Jeton</string>
     <string name="share_queue_label">File d’attente</string>
     <string name="share_play_now_label">Lire</string>
-    <string name="share_sent_toast">Envoyé vers « %s »</string>
-    <string name="share_queue_toast">Ajouté à la file sur « %s »</string>
-    <string name="share_play_now_toast">Lecture en cours sur « %s »</string>
+    <string name="share_sent_toast">Envoi vers %s…</string>
+    <string name="share_queue_toast">Envoi vers la file de %s…</string>
+    <string name="share_play_now_toast">Envoi pour lecture sur %s…</string>
     <string name="share_media_queue_started">Envoi du média vers « %s »</string>
     <string name="share_media_play_started">Envoi du média pour lecture sur « %s »</string>
     <string name="share_media_unsupported">Média partagé non pris en charge. RelayTV accepte actuellement les fichiers MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, MP4 ou WebM.</string>
@@ -65,7 +65,7 @@
     <string name="share_status_importing_playlist_play">Importation de la liste pour lecture…</string>
     <string name="share_status_importing_playlist">Importation de la liste de lecture…</string>
     <string name="share_status_sent">Envoyé</string>
-    <string name="share_status_sent_processing">Envoyé (traitement en cours)</string>
+    <string name="share_status_uncertain">Réception non confirmée. Vérifiez RelayTV avant de renvoyer.</string>
     <string name="share_file_unavailable">Le fichier multimédia partagé n’est plus disponible</string>
     <string name="share_upload_enqueue_failed">Échec de l’envoi vers la file d’attente</string>
     <string name="share_upload_play_failed">Échec de l’envoi pour la lecture</string>
