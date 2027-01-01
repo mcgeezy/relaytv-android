@@ -85,6 +85,18 @@ Use this checklist before cutting a public release or uploading a new Play Conso
     command confirmation polling after media-key actions, and discovers
     WebSocket without an app restart after the server is upgraded.
 
+## Recovery checks with local test servers
+
+Use disposable profiles and simulated HTTP endpoints for delayed replies and interrupted writes.
+
+1. Open **Settings** before selecting a server and press Back. The picker must remain available. Repeat after saving multiple discoveries without picking a target.
+2. Delay A’s health response, select B, then release A. Verify the visible remote, active row and native controls all target B. Repeat with a late failure and an A → B → A switch. Back must never reopen a retired remote.
+3. Remove the active server. Confirm the remaining remote loads, then remove the last server and verify the picker is required again.
+4. Disable both push transports and truncate a successful status body. Verify that polling resumes, then enable SSE and confirm the client reconnects without restarting the app.
+5. Accept an upload with an empty successful response. Repeat while dropping the response after the upload arrives. Verify one delivery per share and an unconfirmed notification for the dropped response.
+6. Switch profiles while a local copy is in progress. Verify the share keeps its original destination. Remove that profile before transmission and verify the app sends nothing.
+7. Pause between playback updates, wait, then resume. Verify that the paused interval does not advance the displayed position.
+
 ## Signing And Distribution
 
 1. Configure your release signing key or Play App Signing flow.

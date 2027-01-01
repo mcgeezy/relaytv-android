@@ -147,7 +147,8 @@ Android shows two RelayTV targets whenever you share compatible content or open 
 
 - **Supported local upload formats:** `MP4`, `M4V`, `WebM`, `MP3`, `M4A`, `AAC`, `WAV`, `FLAC`, `OGG`, and `OPUS`. The RelayTV server performs final MIME validation and ingest processing.
 - **Direct stream links:** Tapping an `rtsp://` or `rtsps://` link in another app offers **Play** and **Queue** directly without opening the share sheet first.
-- **First-run safeguard:** Sharing before any server is configured opens the Server Picker so you can connect a server first.
+- If you haven’t selected a server yet, sharing opens the server picker. Select a server and share the item again.
+- A share stays with the server you selected when you started it. If RelayTV can’t confirm delivery after sending data, check playback or the queue before sharing again to avoid duplicates.
 
 ### Lock-screen and quick-settings media controls
 
@@ -161,7 +162,7 @@ Android shows two RelayTV targets whenever you share compatible content or open 
 
 - **Scan LAN** listens for `_relaytv._tcp` mDNS announcements on your current Wi-Fi broadcast domain (IPv4 and IPv6). Results appear as servers respond. The scan runs for eight seconds and allows an extra 1.5 seconds if address lookups are still pending.
 - New servers are selected by default. Turn off any you want to skip, then tap **Add** to save the selection. Servers marked **Saved** keep their existing names and tokens. After adding several servers, tap one in the server picker to open it.
-- The highlighted card shows the active server. **Online** and **Offline** show the latest health check. Open the three-dot menu on any server to **Edit** or **Remove** it without connecting first.
+- The highlighted card shows the active server. **Online** and **Offline** show the latest health check. Open the three-dot menu on any server to **Edit** or **Remove** it without connecting first. Removing the active server switches to the first remaining server. Removing the last server returns you to the picker.
 - mDNS does not cross routed subnets, isolated guest Wi-Fi, or most VPN tunnels by default. In segmented or remote setups, add the server manually using `host:port` (defaults to `http://`) or a full `http://` / `https://` URL.
 
 ### API token authentication (`RELAYTV_API_TOKEN`)
