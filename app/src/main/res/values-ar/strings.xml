@@ -2,6 +2,7 @@
 <resources>
     <string name="servers">الخوادم</string>
     <string name="add_server">إضافة خادم</string>
+    <string name="picker_add_server">@string/add_server</string>
     <string name="edit_server">تعديل الخادم</string>
     <string name="remove_server">إزالة الخادم</string>
     <string name="remove_server_confirm_message">هل تريد إزالة %s؟</string>
@@ -21,7 +22,7 @@
     <string name="reload">إعادة تحميل</string>
     <string name="select_file">اختر ملفًا</string>
     <string name="file_picker_open_failed">تعذر فتح محدد الملفات.</string>
-    <string name="scan_lan">فحص الشبكة المحلية LAN</string>
+    <string name="scan_lan">فحص الشبكة</string>
     <string name="scanning_lan">جارٍ البحث في شبكتك…</string>
     <string name="discovery_title">البحث عن خوادم</string>
     <string name="discovery_complete">اكتمل البحث</string>

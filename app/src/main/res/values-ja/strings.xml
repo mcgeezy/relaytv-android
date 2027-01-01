@@ -2,6 +2,7 @@
 <resources>
     <string name="servers">サーバー</string>
     <string name="add_server">サーバーを追加</string>
+    <string name="picker_add_server">@string/add_server</string>
     <string name="edit_server">サーバーを編集</string>
     <string name="remove_server">サーバーを削除</string>
     <string name="remove_server_confirm_message">%s を削除しますか？</string>

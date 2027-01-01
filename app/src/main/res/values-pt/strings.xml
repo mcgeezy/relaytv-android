@@ -2,6 +2,7 @@
 <resources>
     <string name="servers">Servidores</string>
     <string name="add_server">Adicionar servidor</string>
+    <string name="picker_add_server">Adicionar</string>
     <string name="edit_server">Editar servidor</string>
     <string name="remove_server">Remover servidor</string>
     <string name="remove_server_confirm_message">Remover %s?</string>

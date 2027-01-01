@@ -5,6 +5,7 @@
 
     <string name="servers">Servers</string>
     <string name="add_server">Add server</string>
+    <string name="picker_add_server">@string/add_server</string>
     <string name="edit_server">Edit server</string>
     <string name="remove_server">Remove server</string>
     <string name="remove_server_confirm_message">Remove %s?</string>

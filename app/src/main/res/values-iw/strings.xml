@@ -2,6 +2,7 @@
 <resources>
     <string name="servers">שרתים</string>
     <string name="add_server">הוספת שרת</string>
+    <string name="picker_add_server">@string/add_server</string>
     <string name="edit_server">עריכת שרת</string>
     <string name="remove_server">הסרת שרת</string>
     <string name="remove_server_confirm_message">להסיר את %s?</string>
