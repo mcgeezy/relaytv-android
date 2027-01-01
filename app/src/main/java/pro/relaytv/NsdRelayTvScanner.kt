@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
@@ -14,12 +15,25 @@ data class DiscoveredRelayTvServer(
     val path: String,
 )
 
+/** An endpoint stays visible until the last service advertising it disappears. */
+internal class ResolvedServices {
+    private val byName = linkedMapOf<String, DiscoveredRelayTvServer>()
+
+    fun update(name: String, server: DiscoveredRelayTvServer): Boolean =
+        byName.put(name, server) != server
+
+    fun remove(name: String): Boolean = byName.remove(name) != null
+
+    fun snapshot() = byName.values.distinctBy { it.baseUrl }
+}
+
 class NsdRelayTvScanner(context: Context) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var currentResolve: NsdManager.ResolveListener? = null
     private var timeoutRunnable: Runnable? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -38,8 +52,7 @@ class NsdRelayTvScanner(context: Context) {
     fun scan(timeoutMs: Long = 8_000L, callback: Callback) {
         stop()
 
-        val found = linkedMapOf<String, DiscoveredRelayTvServer>()
-        val serviceNameToBase = mutableMapOf<String, String>()
+        val found = ResolvedServices()
         // Keep the in-flight entry in the queue so repeated announcements coalesce.
         val pendingResolves = linkedMapOf<String, NsdServiceInfo>()
         var resolveInFlight = false
@@ -50,10 +63,10 @@ class NsdRelayTvScanner(context: Context) {
         fun finish(error: String? = null) {
             if (!isActive()) return
             stop()
-            if (error == null) callback.onFinished(found.values.toList()) else callback.onError(error)
+            if (error == null) callback.onFinished(found.snapshot()) else callback.onError(error)
         }
 
-        fun upsertResolved(info: NsdServiceInfo) {
+        fun upsertResolved(key: String, info: NsdServiceInfo) {
             val attributes = info.attributes
             val serviceTag = attributes?.get("service")?.toUtf8()?.lowercase()
             if (!serviceTag.isNullOrBlank() && serviceTag != "relaytv") return
@@ -67,12 +80,9 @@ class NsdRelayTvScanner(context: Context) {
             val name = attributes?.get("name")?.toUtf8()?.takeIf { it.isNotBlank() }
                 ?: rawServiceName.ifBlank { localizedContext().getString(R.string.app_name) }
 
-            if (rawServiceName.isNotEmpty()) {
-                serviceNameToBase[rawServiceName] = base
-            }
             val server = DiscoveredRelayTvServer(name = name, baseUrl = base, path = path)
             // Keep existing rows in place as additional servers arrive.
-            if (found.put(base, server) != server) callback.onUpdate(found.values.toList())
+            if (found.update(key, server)) callback.onUpdate(found.snapshot())
         }
 
         fun drainResolveQueue(retryCount: Int = 0) {
@@ -80,10 +90,11 @@ class NsdRelayTvScanner(context: Context) {
             val next = pendingResolves.values.firstOrNull() ?: return
             val key = next.serviceName.trim()
             resolveInFlight = true
-            resolveServiceCompat(next, object : NsdManager.ResolveListener {
+            val resolve = object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                     uiHandler.post {
                         if (!isActive()) return@post
+                        currentResolve = null
                         val retryDelay = when (errorCode) {
                             NsdManager.FAILURE_ALREADY_ACTIVE -> if (retryCount < 3) 50L else null
                             NsdManager.FAILURE_INTERNAL_ERROR, NsdManager.FAILURE_MAX_LIMIT ->
@@ -107,15 +118,22 @@ class NsdRelayTvScanner(context: Context) {
                     uiHandler.post {
                         if (!isActive()) return@post
                         resolveInFlight = false
+                        currentResolve = null
                         // A lost service may have been re-announced during resolution.
                         if (pendingResolves[key] === next) {
                             pendingResolves.remove(key)
-                            upsertResolved(serviceInfo)
+                            upsertResolved(key, serviceInfo)
                         }
                         drainResolveQueue()
                     }
                 }
-            })
+            }
+            currentResolve = resolve
+            try {
+                resolveServiceCompat(next, resolve)
+            } catch (_: RuntimeException) {
+                resolve.onResolveFailed(next, NsdManager.FAILURE_INTERNAL_ERROR)
+            }
         }
 
         listener = object : NsdManager.DiscoveryListener {
@@ -147,16 +165,8 @@ class NsdRelayTvScanner(context: Context) {
                     if (!isActive()) return@post
                     val rawServiceName = serviceInfo.serviceName.trim()
                     pendingResolves.remove(rawServiceName)
-                    val mappedBase = serviceNameToBase.remove(rawServiceName)
-                    val fallbackBase = nsdHostAddress(serviceInfo)
-                        .takeIf { it.isNotBlank() && serviceInfo.port > 0 }
-                        ?.let { ip ->
-                            val host = if (ip.contains(":")) "[$ip]" else ip
-                            HostStore.normalizeBaseUrl("http://$host:${serviceInfo.port}")
-                        }
-                    val base = mappedBase ?: fallbackBase ?: return@post
-                    if (found.remove(base) != null) {
-                        callback.onUpdate(found.values.toList())
+                    if (found.remove(rawServiceName)) {
+                        callback.onUpdate(found.snapshot())
                     }
                 }
             }
@@ -188,6 +198,10 @@ class NsdRelayTvScanner(context: Context) {
         timeoutRunnable?.let { uiHandler.removeCallbacks(it) }
         timeoutRunnable = null
 
+        if (Build.VERSION.SDK_INT >= 34) {
+            currentResolve?.let { runCatching { nsdManager.stopServiceResolution(it) } }
+        }
+        currentResolve = null
         discoveryListener?.let { listener ->
             runCatching { nsdManager.stopServiceDiscovery(listener) }
         }

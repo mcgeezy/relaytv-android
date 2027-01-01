@@ -521,6 +521,7 @@ class MediaStatusStateTest {
         val parsed = HostStore.parseHostsJson(
             """[
                 {"id":"h1","name":"Living Room","baseUrl":"10.0.55.2:8787/","apiToken":"  tok1 "},
+                null,
                 {"id":"","name":"Invalid","baseUrl":"http://10.0.55.3:8787"}
             ]"""
         )

@@ -272,6 +272,43 @@ class LocalizationResourcesTest {
     }
 
     @Test
+    fun localizedServerCountsCoverEachQuantityAndFormatNumbers() {
+        val resDir = File(resolveMainDir(), "res")
+        for (dir in EXPECTED_VALUES_DIRS + "values") {
+            val quantities = when (dir) {
+                "values-ja" -> setOf("other")
+                "values-ar" -> setOf("zero", "one", "two", "few", "many", "other")
+                "values-iw", "values-b+he" -> setOf("one", "two", "other")
+                "values-pl" -> setOf("one", "few", "many", "other")
+                "values-fr", "values-es", "values-pt", "values-pt-rBR" -> setOf("one", "many", "other")
+                else -> setOf("one", "other")
+            }
+            val groups = parseXml(File(resDir, "$dir/plurals.xml")).getElementsByTagName("plurals")
+            val names = mutableSetOf<String>()
+            for (i in 0 until groups.length) {
+                val group = groups.item(i) as Element
+                val name = group.getAttribute("name")
+                if (name !in setOf("discovery_count", "discovery_add")) continue
+                names.add(name)
+                val items = group.getElementsByTagName("item")
+                val seen = mutableSetOf<String>()
+                for (j in 0 until items.length) {
+                    val item = items.item(j) as Element
+                    val quantity = item.getAttribute("quantity")
+                    val label = "$dir/$name/$quantity"
+                    assertTrue(label, seen.add(quantity) && item.textContent.isNotBlank())
+                    val specs = extractPlaceholders(dir, name, item.textContent)
+                    // Some languages spell out zero, one or two without a numeral.
+                    if (quantity in setOf("zero", "one", "two") && specs.isEmpty()) continue
+                    assertEquals(label, listOf(PlaceholderSpec(1, 'd')), specs)
+                }
+                assertEquals("$dir/$name", quantities, seen)
+            }
+            assertEquals(dir, setOf("discovery_count", "discovery_add"), names)
+        }
+    }
+
+    @Test
     fun localesConfigAndManifestDeclareAllSupportedLanguagesAndRtl() {
         val mainDir = resolveMainDir()
         val resDir = File(mainDir, "res")

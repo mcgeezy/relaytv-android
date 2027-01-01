@@ -13,6 +13,29 @@ data class RelayHost(
     val apiToken: String = "",
 )
 
+internal data class ServerProfiles(val hosts: List<RelayHost>, val activeId: String?) {
+    // First-run multi-add saves the choices without picking a target for native actions.
+    val active: RelayHost? get() = hosts.firstOrNull { it.id == activeId }
+
+    fun save(host: RelayHost): ServerProfiles {
+        val index = hosts.indexOfFirst { it.id == host.id }
+        if (index < 0) return ServerProfiles(hosts + host, host.id)
+        return copy(hosts = hosts.toMutableList().apply { this[index] = host })
+    }
+
+    fun addDiscovered(selected: List<DiscoveredRelayTvServer>): ServerProfiles {
+        val added = HostStore.newDiscoveredHosts(hosts, selected)
+        val next = if (hosts.isEmpty()) added.singleOrNull()?.id else activeId
+        return ServerProfiles(hosts + added, next)
+    }
+
+    fun remove(id: String): ServerProfiles {
+        val remaining = hosts.filterNot { it.id == id }
+        val next = if (id == activeId) remaining.firstOrNull()?.id else activeId
+        return ServerProfiles(remaining, next)
+    }
+}
+
 object HostStore {
     private const val PREF = "relaytv_prefs"
     private const val KEY_HOSTS = "hosts_json"
@@ -49,35 +72,31 @@ object HostStore {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    @Suppress("UNUSED_PARAMETER")
-    fun ensureMigrated(ctx: Context) {
-        // no-op
-    }
-
     internal fun parseHostsJson(raw: String?): List<RelayHost> {
         if (raw.isNullOrBlank()) return emptyList()
         return try {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val baseUrl = normalizeBaseUrl(o.optString("baseUrl")) ?: continue
                     add(
                         RelayHost(
-                            id = o.optString("id"),
+                            id = id,
                             name = o.optString("name", "Server"),
-                            baseUrl = normalizeBaseUrl(o.optString("baseUrl")) ?: "",
+                            baseUrl = baseUrl,
                             apiToken = o.optString("apiToken").trim(),
                         )
                     )
                 }
-            }.filter { it.id.isNotBlank() && it.baseUrl.isNotBlank() }
+            }
         } catch (_: Exception) {
             emptyList()
         }
     }
 
     fun loadHosts(ctx: Context): List<RelayHost> {
-        ensureMigrated(ctx)
         val raw = prefs(ctx).getString(KEY_HOSTS, null)
         if (raw.isNullOrBlank()) {
             hostsCache = HostsCache(null, emptyList())
@@ -92,7 +111,7 @@ object HostStore {
         return parsed
     }
 
-    fun saveHosts(ctx: Context, hosts: List<RelayHost>) {
+    private fun serialize(hosts: List<RelayHost>): String {
         val arr = JSONArray()
         hosts.forEach {
             arr.put(
@@ -103,63 +122,23 @@ object HostStore {
                     .put("apiToken", it.apiToken.trim())
             )
         }
-        val serialized = arr.toString()
-        hostsCache = HostsCache(serialized, parseHostsJson(serialized))
-        prefs(ctx).edit().putString(KEY_HOSTS, serialized).apply()
+        return arr.toString()
     }
 
-    fun getActiveHostId(ctx: Context): String? {
-        ensureMigrated(ctx)
-        return prefs(ctx).getString(KEY_ACTIVE, null)
+    @Synchronized
+    internal fun profiles(ctx: Context) = ServerProfiles(loadHosts(ctx), prefs(ctx).getString(KEY_ACTIVE, null))
+
+    @Synchronized
+    internal fun update(ctx: Context, change: (ServerProfiles) -> ServerProfiles): RelayHost? {
+        val before = profiles(ctx)
+        val after = change(before)
+        val editor = prefs(ctx).edit()
+        if (after.hosts !== before.hosts) editor.putString(KEY_HOSTS, serialize(after.hosts))
+        editor.putString(KEY_ACTIVE, after.active?.id).apply()
+        return after.active
     }
 
-    fun setActiveHostId(ctx: Context, id: String) {
-        prefs(ctx).edit().putString(KEY_ACTIVE, id).apply()
-    }
-
-    fun getActiveHost(ctx: Context): RelayHost? {
-        val hosts = loadHosts(ctx)
-        if (hosts.isEmpty()) return null
-        val active = getActiveHostId(ctx)
-        val hit = hosts.firstOrNull { it.id == active } ?: hosts.first()
-        if (hit.id != active) setActiveHostId(ctx, hit.id)
-        return hit
-    }
-
-    fun getActiveBaseUrl(ctx: Context): String? {
-        val hit = getActiveHost(ctx) ?: return null
-        return normalizeBaseUrl(hit.baseUrl) ?: ""
-    }
-
-    fun getApiTokenForBase(ctx: Context, baseUrl: String): String {
-        val normalized = normalizeBaseUrl(baseUrl) ?: return ""
-        val active = getActiveHost(ctx)
-        if (active != null && normalizeBaseUrl(active.baseUrl) == normalized) {
-            return active.apiToken.trim()
-        }
-        return loadHosts(ctx)
-            .firstOrNull { normalizeBaseUrl(it.baseUrl) == normalized }
-            ?.apiToken
-            ?.trim()
-            .orEmpty()
-    }
-
-    fun upsert(ctx: Context, host: RelayHost) {
-        val hosts = loadHosts(ctx).toMutableList()
-        val idx = hosts.indexOfFirst { it.id == host.id }
-        if (idx >= 0) hosts[idx] = host else hosts.add(host)
-        saveHosts(ctx, hosts)
-    }
-
-    fun remove(ctx: Context, id: String) {
-        val hosts = loadHosts(ctx).filterNot { it.id == id }
-        saveHosts(ctx, hosts)
-        val active = getActiveHostId(ctx)
-        if (active == id) {
-            val next = hosts.firstOrNull()
-            if (next != null) setActiveHostId(ctx, next.id) else prefs(ctx).edit().remove(KEY_ACTIVE).apply()
-        }
-    }
+    fun getActiveHost(ctx: Context): RelayHost? = profiles(ctx).active
 
     internal fun newDiscoveredHosts(
         saved: List<RelayHost>,
@@ -171,18 +150,5 @@ object HostStore {
             if (!urls.add(url)) return@mapNotNull null
             RelayHost(UUID.randomUUID().toString(), server.name.ifBlank { "RelayTV" }, url)
         }
-    }
-
-    fun create(ctx: Context, name: String, baseUrl: String, apiToken: String = ""): RelayHost {
-        val norm = normalizeBaseUrl(baseUrl) ?: ""
-        val host = RelayHost(
-            id = UUID.randomUUID().toString(),
-            name = name.ifBlank { ctx.getString(R.string.default_server_name) },
-            baseUrl = norm,
-            apiToken = apiToken.trim(),
-        )
-        upsert(ctx, host)
-        if (getActiveHostId(ctx).isNullOrBlank()) setActiveHostId(ctx, host.id)
-        return host
     }
 }

@@ -72,8 +72,9 @@ internal class ServerDiscoveryDialog(
 
     override fun onUpdate(servers: List<DiscoveredRelayTvServer>) {
         if (!isShowing) return
+        val previous = selection.servers
         selection.update(servers)
-        renderResults()
+        renderResults(previous)
     }
 
     override fun onFinished(servers: List<DiscoveredRelayTvServer>) {
@@ -83,8 +84,8 @@ internal class ServerDiscoveryDialog(
         rescan.isVisible = true
         onUpdate(servers)
         when {
-            servers.isEmpty() -> message.setText(R.string.discovery_none)
-            servers.all(selection::isSaved) -> message.setText(R.string.discovery_all_saved)
+            selection.servers.isEmpty() -> message.setText(R.string.discovery_none)
+            selection.servers.all(selection::isSaved) -> message.setText(R.string.discovery_all_saved)
             else -> return
         }
         message.isVisible = true
@@ -100,12 +101,13 @@ internal class ServerDiscoveryDialog(
         updateActions()
     }
 
-    private fun renderResults() {
+    private fun renderResults(previous: List<DiscoveredRelayTvServer> = emptyList()) {
         val servers = selection.servers
         val urls = servers.mapTo(mutableSetOf()) { it.baseUrl }
         for (url in rows.keys - urls) results.removeView(rows.remove(url))
 
-        for (server in servers) {
+        for ((index, server) in servers.withIndex()) {
+            if (previous.getOrNull(index) == server) continue
             val row = rows.getOrPut(server.baseUrl) {
                 layoutInflater.inflate(R.layout.item_discovered_server, results, false).also { results.addView(it) }
             }
@@ -136,7 +138,7 @@ internal class ServerDiscoveryDialog(
 
     private fun updateActions() {
         val available = selection.servers.count { !selection.isSaved(it) }
-        val count = selection.selected.size
+        val count = selection.servers.count(selection::isSelected)
         toggleAll.isVisible = available > 0
         toggleAll.setText(if (count == available) R.string.discovery_deselect_all else R.string.discovery_select_all)
         val done = available == 0 && rescan.isVisible

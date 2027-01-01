@@ -12,9 +12,11 @@ internal class DiscoverySelection(saved: List<RelayHost>) {
     val selected get() = servers.filter { isSelected(it) }
 
     fun update(results: List<DiscoveredRelayTvServer>) {
-        servers = results.mapNotNull { server ->
-            val url = HostStore.normalizeBaseUrl(server.baseUrl) ?: return@mapNotNull null
-            server.copy(baseUrl = url)
+        // The scanner reuses unchanged entries across successive snapshots.
+        servers = results.mapIndexedNotNull { index, server ->
+            if (servers.getOrNull(index) === server) return@mapIndexedNotNull server
+            val url = HostStore.normalizeBaseUrl(server.baseUrl) ?: return@mapIndexedNotNull null
+            if (url == server.baseUrl) server else server.copy(baseUrl = url)
         }.distinctBy { it.baseUrl }
     }
 

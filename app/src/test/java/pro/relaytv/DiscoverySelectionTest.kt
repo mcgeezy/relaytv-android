@@ -55,4 +55,19 @@ class DiscoverySelectionTest {
         assertEquals(2, additions.map { it.id }.distinct().size)
         assertTrue(HostStore.newDiscoveredHosts(hosts + additions, listOf(existing, first, second)).isEmpty())
     }
+
+    @Test
+    fun aliasesAndAddressChangesRetireOnlyUnadvertisedEndpoints() {
+        val found = ResolvedServices()
+        assertTrue(found.update("a", first))
+        assertFalse(found.update("a", first))
+        found.update("b", first)
+        assertEquals(listOf(first), found.snapshot())
+        found.remove("a")
+        assertEquals(listOf(first), found.snapshot())
+        found.update("b", second)
+        assertEquals(listOf(second), found.snapshot())
+        found.remove("b")
+        assertTrue(found.snapshot().isEmpty())
+    }
 }
