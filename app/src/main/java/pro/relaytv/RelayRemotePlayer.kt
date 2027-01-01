@@ -11,6 +11,7 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlin.math.roundToLong
 
 /**
  * A [SimpleBasePlayer] that mirrors playback happening on the RelayTV server.
@@ -36,7 +37,6 @@ class RelayRemotePlayer(
 
     private val playback = RemotePlayback()
     private val status get() = playback.status
-    private var serverName: String = "RelayTV"
     private var artworkBytes: ByteArray? = null
     private var hasPublishedInitialState = false
 
@@ -57,10 +57,14 @@ class RelayRemotePlayer(
     }
 
     /** Must be called on the application looper. */
-    fun updateStatus(newStatus: RemoteStatus, newServerName: String, artwork: ByteArray?) {
-        val now = SystemClock.elapsedRealtime()
-        val shouldInvalidate = !hasPublishedInitialState ||
-            newServerName != serverName ||
+    fun updateStatus(
+        newStatus: RemoteStatus,
+        newServerName: String,
+        artwork: ByteArray?,
+        now: Long = SystemClock.elapsedRealtime(),
+    ) {
+        val nameChanged = playback.updateServerName(newServerName)
+        val shouldInvalidate = !hasPublishedInitialState || nameChanged ||
             artwork !== artworkBytes ||
             shouldInvalidatePlayerState(
                 previous = status,
@@ -68,7 +72,6 @@ class RelayRemotePlayer(
                 extrapolatedPositionMs = playback.positionMs(now),
             )
         playback.update(newStatus, now)
-        serverName = newServerName
         artworkBytes = artwork
         if (!newStatus.active) {
             cachedMediaMetadata = null
@@ -78,6 +81,12 @@ class RelayRemotePlayer(
             hasPublishedInitialState = true
             invalidateState()
         }
+    }
+
+    internal fun snapshotAt(nowMs: Long): RemoteStatus = playback.snapshotAt(nowMs)
+
+    internal fun updateServerName(name: String) {
+        if (playback.updateServerName(name)) invalidateState()
     }
 
     internal fun updateArtwork(bytes: ByteArray) {
@@ -100,7 +109,8 @@ class RelayRemotePlayer(
             ?: C.TIME_UNSET
         val seekable = s.isSeekable && durationUs != C.TIME_UNSET
 
-        val resolvedTitle = s.title ?: fallbackTitleFormatter(serverName)
+        val serverName = playback.serverName
+        val resolvedTitle = playback.title(fallbackTitleFormatter)
         val metadata = if (
             cachedMediaMetadata != null &&
             cachedMetadataTitle == resolvedTitle &&
@@ -231,28 +241,33 @@ class RelayRemotePlayer(
 internal class RemotePlayback {
     var status = RemoteStatus.IDLE
         private set
-    private var anchorMs = 0L
+    var serverName = "RelayTV"
+        private set
     private var anchoredAtMs = 0L
 
-    fun positionMs(nowMs: Long): Long {
-        val elapsed = if (status.playing && !status.paused) nowMs - anchoredAtMs else 0L
-        val duration = status.effectiveDurationSec?.let { (it * 1000).toLong() } ?: Long.MAX_VALUE
-        return (anchorMs + elapsed).coerceIn(0L, duration)
+    fun updateServerName(name: String): Boolean {
+        if (serverName == name) return false
+        serverName = name
+        return status.active
     }
+
+    fun title(fallback: (String) -> String): String = status.title ?: fallback(serverName)
+
+    fun positionMs(nowMs: Long): Long = (status.positionAfter(nowMs - anchoredAtMs) * 1000).roundToLong()
+
+    fun snapshotAt(nowMs: Long): RemoteStatus = status.snapshotAfter(nowMs - anchoredAtMs)
 
     fun update(next: RemoteStatus, nowMs: Long) {
         status = next
-        seek(((next.positionSec ?: 0.0) * 1000).toLong(), nowMs)
-    }
-
-    fun seek(positionMs: Long, nowMs: Long) {
-        anchorMs = positionMs.coerceAtLeast(0L)
         anchoredAtMs = nowMs
     }
 
+    fun seek(positionMs: Long, nowMs: Long) {
+        update(status.copy(positionSec = positionMs.coerceAtLeast(0L) / 1000.0), nowMs)
+    }
+
     fun setPlayWhenReady(play: Boolean, nowMs: Long) {
-        seek(positionMs(nowMs), nowMs)
-        status = status.copy(paused = !play, playing = true)
+        update(snapshotAt(nowMs).copy(paused = !play, playing = true), nowMs)
     }
 
     fun setVolume(percent: Int) {

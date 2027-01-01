@@ -129,6 +129,17 @@ data class RemoteStatus(
         private val playbackFlags = listOf("playing", "is_playing", "play", "paused", "is_paused", "pause")
     }
 
+    /** Sample before applying a patch, so a pause includes only the preceding playing time. */
+    internal fun positionAfter(elapsedMs: Long): Double {
+        if (!active) return 0.0
+        val elapsed = if (playing && !paused) elapsedMs.coerceAtLeast(0) / 1000.0 else 0.0
+        val position = (positionSec ?: 0.0).coerceAtLeast(0.0) + elapsed
+        return position.coerceAtMost(effectiveDurationSec ?: Double.MAX_VALUE)
+    }
+
+    internal fun snapshotAfter(elapsedMs: Long): RemoteStatus =
+        if (active) copy(positionSec = positionAfter(elapsedMs)) else this
+
     /** Merge the compact realtime playback snapshot over the last full status. */
     fun mergePlayback(patch: JSONObject): RemoteStatus {
         val nextPlaying = if (patch.has("playing")) patch.optBoolean("playing") else playing
@@ -152,10 +163,12 @@ data class RemoteStatus(
             dvr
         }
 
-        return copy(
+        val merged = copy(
             playing = nextPlaying,
             paused = nextPaused,
-            positionSec = mergeMetric("position", positionSec),
+            positionSec = if (clearWhenIdle) null else {
+                patch.optNullableDouble("position") ?: positionSec.takeIf { active }
+            },
             durationSec = mergeMetric("duration", durationSec),
             title = patch.optNullableString("title") ?: if (clearNowPlaying) null else title,
             thumbnail = patch.optNullableString("thumbnail_local", "thumbnail", "thumb")
@@ -163,12 +176,15 @@ data class RemoteStatus(
             volumePercent = patch.optNullableDouble("volume")?.toInt()?.coerceIn(0, 100) ?: volumePercent,
             dvr = nextDvr,
         )
+        val position = merged.positionSec ?: return merged
+        val clamped = position.coerceIn(0.0, merged.effectiveDurationSec ?: Double.MAX_VALUE)
+        return if (position == clamped) merged else merged.copy(positionSec = clamped)
     }
 }
 
 private fun JSONObject.optNullableDouble(key: String): Double? {
     if (!has(key) || isNull(key)) return null
-    return optDouble(key, Double.NaN).takeUnless { it.isNaN() }
+    return optDouble(key, Double.NaN).takeIf { it.isFinite() }
 }
 
 private fun JSONObject.optNullableString(vararg keys: String): String? {

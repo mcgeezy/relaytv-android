@@ -108,6 +108,29 @@ class MediaRequestTest {
     }
 
     @Test
+    fun commandDiscardsQueuedStatusBeforeConfirmingOptimisticSeek() {
+        val player = RemotePlayback()
+        val state = MediaStatusState()
+        val initial = RemoteStatus(playing = true, positionSec = 42.0)
+        player.update(state.acceptRealtime(initial, 1_000), 1_000)
+        val old = TestCall()
+        request.status(old) { player.update(requireNotNull(it), 2_000) }
+        old.respond("""{"playing":true,"position":42}""".toResponseBody())
+        player.seek(80_000, 2_000)
+        request.cancel()
+        pending.removeFirst().run()
+        val patch = state.mergeRealtimePlayback(
+            org.json.JSONObject("""{"volume":45}"""), 3_000, player.snapshotAt(3_000),
+        )
+        assertEquals(81.0, patch?.positionSec)
+        val confirmation = TestCall()
+        request.status(confirmation) { player.update(requireNotNull(it), 4_000) }
+        confirmation.respond("""{"playing":true,"position":83}""".toResponseBody())
+        pending.removeFirst().run()
+        assertEquals(83_000L, player.positionMs(4_000))
+    }
+
+    @Test
     fun unknownSizeArtworkStopsAtLimitPlusOneAndExactLimitSucceeds() {
         val source = Buffer().write(ByteArray(MAX_ARTWORK_BYTES.toInt() + 100))
         val oversized = TestCall()

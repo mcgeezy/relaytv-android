@@ -18,6 +18,9 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 
+// The profile name belongs to the session metadata and can change mid-connection.
+internal fun RelayHost.mediaIdentity(): String = "$id|$baseUrl|$apiToken"
+
 /**
  * Publishes a MediaSession that mirrors playback on the active RelayTV server,
  * giving lock screen / quick settings media controls for the TV. All transport
@@ -227,21 +230,21 @@ class MediaControlService : MediaSessionService() {
             stopMonitoring()
             return
         }
-        val resolvedName = host.name.ifBlank { getString(R.string.app_name) }
         ensureRealtime(host)
         val owner = realtimeOwner
-        val identity = identityFor(host)
+        val identity = host.mediaIdentity()
         val stateOwner = mediaState.beginPoll()
         authoritativeRefreshState.beginPoll()
         val call = Net.client.newCall(Net.get("$base/status", host.apiToken))
         pollRequest.status(call) { status ->
-            if (hostForCallback(owner, identity) == null) return@status
+            val selected = hostForCallback(owner, identity) ?: return@status
             if (!mediaState.isCurrent(stateOwner)) {
                 authoritativeRefreshState.pollInvalidated()
                 if (!schedulePendingAuthoritativeRefresh() && !pushHealthy) schedulePoll(0)
                 return@status
             }
             authoritativeRefreshState.pollCompleted()
+            val resolvedName = selected.name.ifBlank { getString(R.string.app_name) }
             if (status == null) {
                 handlePollFailure(resolvedName, base)
             } else {
@@ -258,10 +261,14 @@ class MediaControlService : MediaSessionService() {
         return HostStore.getActiveHost(this)?.name?.ifBlank { defaultBrand } ?: defaultBrand
     }
 
-    private fun renderStatus(status: RemoteStatus, serverName: String, base: String?) {
+    private fun renderStatus(
+        status: RemoteStatus,
+        serverName: String,
+        base: String?,
+        now: Long = SystemClock.elapsedRealtime(),
+    ) {
         val player = player ?: return
 
-        val now = SystemClock.elapsedRealtime()
         if (status.active) {
             lastActiveAt = now
             handler.removeCallbacks(idleStopRunnable)
@@ -284,7 +291,7 @@ class MediaControlService : MediaSessionService() {
         }
 
         ensureArtwork(base, status.thumbnail.takeIf { status.active })
-        player.updateStatus(status, serverName, artworkBytes)
+        player.updateStatus(status, serverName, artworkBytes, now)
 
         if (!pushHealthy || consecutivePollFailures > 0) {
             val delay = pollDelayForStatusMs(
@@ -337,11 +344,12 @@ class MediaControlService : MediaSessionService() {
             }
             "playback" -> {
                 consecutivePollFailures = 0
-                val status = mediaState.mergeRealtimePlayback(data, SystemClock.elapsedRealtime())
+                val now = SystemClock.elapsedRealtime()
+                val status = mediaState.mergeRealtimePlayback(data, now, player?.snapshotAt(now))
                 if (status == null) {
                     requestAuthoritativeRefresh(0)
                 } else {
-                    renderStatus(status, name, base)
+                    renderStatus(status, name, base, now)
                 }
             }
             "queue", "jellyfin" -> requestAuthoritativeRefresh(POLL_AFTER_COMMAND_MS)
@@ -360,7 +368,7 @@ class MediaControlService : MediaSessionService() {
             disconnectedAtMs = null
             handler.removeCallbacks(disconnectedStateExpiry)
         }
-        if (networkChanged && realtimeIdentity == identityFor(host)) {
+        if (networkChanged && realtimeIdentity == host.mediaIdentity()) {
             pollRequest.cancel()
             authoritativeRefreshState.request()
             if (artworkBytes == null) clearArtwork()
@@ -388,19 +396,19 @@ class MediaControlService : MediaSessionService() {
                 activeOwner = realtimeOwner,
                 callbackIdentity = identity,
                 connectionIdentity = realtimeIdentity,
-                selectedIdentity = host?.let(::identityFor),
+                selectedIdentity = host?.mediaIdentity(),
             )
         ) return host
         if (realtimeIdentity == identity) synchronizeActiveHost()
         return null
     }
 
-    private fun identityFor(host: RelayHost): String =
-        "${host.id}|${host.baseUrl}|${host.apiToken}"
-
     private fun ensureRealtime(host: RelayHost): Boolean {
-        val identity = identityFor(host)
-        if (realtimeIdentity == identity) return false
+        val identity = host.mediaIdentity()
+        if (realtimeIdentity == identity) {
+            player?.updateServerName(host.name.ifBlank { getString(R.string.app_name) })
+            return false
+        }
         pollRequest.cancel()
         consecutivePollFailures = 0
         authoritativeRefreshState.reset()
@@ -522,8 +530,13 @@ class MediaControlService : MediaSessionService() {
         val host = HostStore.getActiveHost(this) ?: return
         val base = host.baseUrl
         val owner = realtimeOwner
-        val identity = identityFor(host)
+        val identity = host.mediaIdentity()
         if (identity != realtimeIdentity) return
+        // A pre-command response can undo the player's optimistic seek or pause.
+        // Both command outcomes below schedule a new authoritative status request.
+        handler.removeCallbacks(pollRunnable)
+        pollRequest.cancel()
+        authoritativeRefreshState.pollInvalidated()
         Net.client.newCall(Net.postJson(base + path, json, host.apiToken)).enqueue(object : Callback {
             private fun refresh() {
                 handler.post {
