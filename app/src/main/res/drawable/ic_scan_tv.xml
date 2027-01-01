@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp" android:height="26dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="@color/relaytv_scan_accent" android:strokeWidth="1.7" android:strokeLineCap="round"
+        android:pathData="M4,4H20Q22,4 22,6V16Q22,18 20,18H4Q2,18 2,16V6Q2,4 4,4ZM8,21H16"/>
+    <path android:fillColor="@color/relaytv_scan_accent"
+        android:pathData="M10,8.2Q10,7.4 10.8,7.8L15.5,10.5Q16.2,11 15.5,11.5L10.8,14.2Q10,14.6 10,13.8Z"/>
+</vector>

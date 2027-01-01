@@ -28,4 +28,42 @@
         <item name="android:colorBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">false</item>
     </style>
+
+    <style name="Widget.RelayTV.PickerLink" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:textColor">@color/relaytv_text_secondary</item>
+    </style>
+
+    <style name="ThemeOverlay.RelayTV.ServerMenu" parent="ThemeOverlay.Material3.Dark">
+        <item name="popupMenuStyle">@style/Widget.RelayTV.ServerMenu</item>
+        <item name="android:textColorPrimary">@color/relaytv_text_primary</item>
+    </style>
+
+    <style name="Widget.RelayTV.ServerMenu" parent="Widget.Material3.PopupMenu">
+        <item name="android:popupBackground">@drawable/bg_server_menu</item>
+    </style>
+
+    <style name="ThemeOverlay.RelayTV.ServerDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/relaytv_sheet_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/relaytv_sheet_surface</item>
+        <item name="colorOnSurface">@color/relaytv_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/relaytv_text_secondary</item>
+        <item name="android:textColorPrimary">@color/relaytv_text_primary</item>
+        <item name="android:textColorHint">@color/relaytv_text_secondary</item>
+        <item name="colorOutline">@color/relaytv_sheet_card_stroke</item>
+        <item name="colorPrimary">@color/relaytv_scan_accent</item>
+    </style>
+
+    <style name="Widget.RelayTV.ServerField" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">12dp</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+    </style>
 </resources>

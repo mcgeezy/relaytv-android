@@ -28,10 +28,16 @@ internal class MediaStatusState {
         return next
     }
 
-    fun mergeRealtimePlayback(patch: JSONObject, nowMs: Long): RemoteStatus? {
+    fun mergeRealtimePlayback(
+        patch: JSONObject,
+        nowMs: Long,
+        playerSnapshot: RemoteStatus? = null,
+    ): RemoteStatus? {
         val current = status ?: return null
+        // The live player also reflects optimistic seeks and transport controls.
+        val base = playerSnapshot ?: current.snapshotAfter(nowMs - statusAtMs)
         revision += 1
-        return current.mergePlayback(patch).also { record(it, nowMs) }
+        return base.mergePlayback(patch).also { record(it, nowMs) }
     }
 
     fun retained(nowMs: Long, graceMs: Long): RemoteStatus? =

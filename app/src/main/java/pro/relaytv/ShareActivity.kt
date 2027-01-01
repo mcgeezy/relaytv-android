@@ -6,9 +6,10 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
-import android.util.Log
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.appcompat.app.AppCompatActivity
 import androidx.work.BackoffPolicy
 import androidx.work.Data
@@ -18,34 +19,19 @@ import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import java.io.File
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class ShareActivity : AppCompatActivity() {
 
     companion object {
-        private const val TAG = "RelayTVShare"
         private const val META_ENDPOINT_PATH = "pro.relaytv.SHARE_ENDPOINT_PATH"
         private const val META_SUCCESS_TEMPLATE = "pro.relaytv.SHARE_SUCCESS_TEMPLATE"
-        private val SUPPORTED_MEDIA_MIME_TYPES = setOf(
-            "application/octet-stream",
-            "application/ogg",
-            "audio/aac",
-            "audio/flac",
-            "audio/m4a",
-            "audio/mpeg",
-            "audio/mp4",
-            "audio/ogg",
-            "audio/opus",
-            "audio/wav",
-            "audio/wave",
-            "audio/x-aac",
-            "audio/x-flac",
-            "audio/x-m4a",
-            "audio/x-wav",
-            "video/mp4",
-            "video/webm",
-        )
+
+        internal fun workInput(host: RelayHost, endpoint: String, input: Data.Builder): Data =
+            input.putString(ShareWorker.KEY_HOST_ID, host.id)
+                .putString(ShareWorker.KEY_BASE, host.baseUrl)
+                .putString(ShareWorker.KEY_ENDPOINT_PATH, endpoint)
+                .build()
 
         internal fun extractUrl(text: String?): String? {
             if (text.isNullOrBlank()) return null
@@ -81,17 +67,19 @@ class ShareActivity : AppCompatActivity() {
             extractUrl(extraSubject)?.let { return it }
             return null
         }
-    }
 
-    private sealed class SharePayload {
-        data class RemoteUrl(val url: String) : SharePayload()
-        data class LocalMedia(val filePath: String, val mimeType: String, val title: String) : SharePayload()
+        private fun queryDisplayName(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): String {
+            val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "upload"
+            val cursor: Cursor = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, signal)
+                ?: return fallback
+            cursor.use {
+                if (!it.moveToFirst()) return fallback
+                val idx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx < 0) return fallback
+                return it.getString(idx)?.takeIf { value -> value.isNotBlank() } ?: fallback
+            }
+        }
     }
-
-    private data class LocalMediaStageResult(
-        val payload: SharePayload.LocalMedia? = null,
-        val errorMessageResId: Int? = null,
-    )
 
     private var activeStagingCount = 0
 
@@ -116,8 +104,8 @@ class ShareActivity : AppCompatActivity() {
             return
         }
 
-        val base = HostStore.getActiveBaseUrl(this)?.trim()?.trimEnd('/')
-        if (base.isNullOrBlank()) {
+        val host = HostStore.getActiveHost(this)
+        if (host == null) {
             // No server selected yet; open app so user can configure.
             startActivity(Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -127,33 +115,57 @@ class ShareActivity : AppCompatActivity() {
             return
         }
 
-        val endpointPath = resolveMetaString(META_ENDPOINT_PATH).ifBlank { "/smart" }
-        val successTemplate = resolveMetaString(META_SUCCESS_TEMPLATE).ifBlank {
-            getString(R.string.share_sent_toast)
-        }
+        val endpoint = resolveMetaString(META_ENDPOINT_PATH).ifBlank { "/smart" }
         val streamUri = extractStreamUri(shareIntent)
-        if (streamUri != null) {
-            activeStagingCount += 1
-            Thread {
-                val result = stageLocalMedia(streamUri)
-                runOnUiThread {
-                    activeStagingCount = (activeStagingCount - 1).coerceAtLeast(0)
-                    if (result.payload != null) {
-                        dispatchPayload(base, endpointPath, successTemplate, result.payload)
-                    } else if (result.errorMessageResId != null) {
-                        Toast.makeText(this, getString(result.errorMessageResId), Toast.LENGTH_LONG).show()
-                    }
-                    finishIfIdle()
-                }
-            }.start()
-            return
-        }
-
-        val payload = extractRemoteUrlPayload(shareIntent) ?: run {
+        if (streamUri == null) {
+            extractRemoteUrl(shareIntent)?.let { url ->
+                val template = resolveMetaString(META_SUCCESS_TEMPLATE).ifBlank { getString(R.string.share_sent_toast) }
+                dispatch(host, endpoint, template, Data.Builder().putString(ShareWorker.KEY_URL, url))
+            }
             finishIfIdle()
             return
         }
-        dispatchPayload(base, endpointPath, successTemplate, payload)
+
+        // Hold the activity's temporary URI grant until this copy and any queued copies finish.
+        activeStagingCount++
+        val signal = CancellationSignal()
+        val resolver = applicationContext.contentResolver
+        val cache = cacheDir
+        ShareStaging.submit(
+            cancelProvider = signal::cancel,
+            copy = { track ->
+                ShareStaging.stage(
+                    cache,
+                    getType = { resolver.getType(streamUri) },
+                    getName = { queryDisplayName(resolver, streamUri, signal) },
+                    open = {
+                        val descriptor = resolver.openAssetFileDescriptor(streamUri, "r", signal)
+                        track(descriptor?.createInputStream())
+                    },
+                )
+            },
+            complete = { result -> runOnUiThread { onStaged(host, endpoint, result) } },
+        )
+    }
+
+    private fun onStaged(host: RelayHost, endpoint: String, result: ShareStaging.Result) {
+        activeStagingCount--
+        when (result) {
+            is ShareStaging.Media -> {
+                val template = if (endpoint == "/play_now") {
+                    R.string.share_media_play_started
+                } else {
+                    R.string.share_media_queue_started
+                }
+                val input = Data.Builder()
+                    .putString(ShareWorker.KEY_UPLOAD_FILE_PATH, result.file.absolutePath)
+                    .putString(ShareWorker.KEY_UPLOAD_MIME_TYPE, result.mimeType)
+                    .putString(ShareWorker.KEY_UPLOAD_TITLE, result.title)
+                dispatch(host, endpoint, getString(template), input, result.file)
+            }
+            ShareStaging.Unsupported -> Toast.makeText(this, R.string.share_media_unsupported, Toast.LENGTH_LONG).show()
+            ShareStaging.Failed -> Toast.makeText(this, R.string.share_media_read_failed, Toast.LENGTH_LONG).show()
+        }
         finishIfIdle()
     }
 
@@ -169,41 +181,25 @@ class ShareActivity : AppCompatActivity() {
         runCatching { startService(Intent(this, MediaControlService::class.java)) }
     }
 
-    private fun dispatchPayload(
-        base: String,
-        endpointPath: String,
-        successTemplate: String,
-        payload: SharePayload,
+    private fun dispatch(
+        host: RelayHost,
+        endpoint: String,
+        template: String,
+        input: Data.Builder,
+        stagedFile: File? = null,
     ) {
-        // Wake MediaControlService while ShareActivity holds foreground start privileges so
-        // system media controls appear when playback starts and the process stays warm.
-        ensureMediaControlService()
-
-        val inputBuilder = Data.Builder()
-            .putString(ShareWorker.KEY_BASE, base)
-            .putString(ShareWorker.KEY_ENDPOINT_PATH, endpointPath)
-
-        val toastTemplate = when (payload) {
-            is SharePayload.RemoteUrl -> successTemplate
-            is SharePayload.LocalMedia -> {
-                if (endpointPath == "/play_now") {
-                    getString(R.string.share_media_play_started)
-                } else {
-                    getString(R.string.share_media_queue_started)
-                }
-            }
+        val context = applicationContext
+        fun enqueueFailed() {
+            stagedFile?.delete()
+            Toast.makeText(context, R.string.share_status_error, Toast.LENGTH_LONG).show()
         }
 
-        when (payload) {
-            is SharePayload.RemoteUrl -> {
-                inputBuilder.putString(ShareWorker.KEY_URL, payload.url)
-            }
-            is SharePayload.LocalMedia -> {
-                inputBuilder
-                    .putString(ShareWorker.KEY_UPLOAD_FILE_PATH, payload.filePath)
-                    .putString(ShareWorker.KEY_UPLOAD_MIME_TYPE, payload.mimeType)
-                    .putString(ShareWorker.KEY_UPLOAD_TITLE, payload.title)
-            }
+        // WorkManager limits serialized input to 10 KiB, including the URL and profile.
+        val data = try {
+            workInput(host, endpoint, input)
+        } catch (_: IllegalStateException) {
+            enqueueFailed()
+            return
         }
 
         // Do not attach NetworkType.CONNECTED: JobScheduler requires NET_CAPABILITY_VALIDATED,
@@ -216,19 +212,31 @@ class ShareActivity : AppCompatActivity() {
                 WorkRequest.MIN_BACKOFF_MILLIS,
                 TimeUnit.MILLISECONDS,
             )
-            .setInputData(inputBuilder.build())
+            .setInputData(data)
             .build()
 
-        WorkManager.getInstance(this).enqueue(req)
+        val manager = WorkManager.getInstance(context)
+        val main = ContextCompat.getMainExecutor(context)
+        val queued = manager.enqueue(req).result
+        queued.addListener({
+            runCatching { queued.get() }.onFailure {
+                // Scheduling may fail after persistence. Keep the file if the job may still run.
+                val work = manager.getWorkInfoById(req.id)
+                work.addListener({
+                    runCatching { work.get() }.onSuccess { if (it == null) enqueueFailed() }
+                }, main)
+            }
+        }, main)
+        ensureMediaControlService()
         val defaultServerName = getString(R.string.default_server_name)
-        val serverName = HostStore.getActiveHost(this)?.name?.ifBlank { defaultServerName } ?: defaultServerName
-        Toast.makeText(this, String.format(Locale.getDefault(), toastTemplate, serverName), Toast.LENGTH_SHORT).show()
+        val serverName = host.name.ifBlank { defaultServerName }
+        Toast.makeText(this, String.format(Locale.getDefault(), template, serverName), Toast.LENGTH_SHORT).show()
     }
 
     private fun resolveMetaString(key: String): String {
         return try {
             val flags = PackageManager.GET_META_DATA
-            val info = packageManager.getActivityInfo(componentName, flags)
+            val info = packageManager.getActivityInfo(intent.component ?: componentName, flags)
             val resId = info.metaData?.getInt(key, 0) ?: 0
             if (resId != 0) {
                 getString(resId)
@@ -240,7 +248,7 @@ class ShareActivity : AppCompatActivity() {
         }
     }
 
-    private fun extractRemoteUrlPayload(shareIntent: Intent): SharePayload? {
+    private fun extractRemoteUrl(shareIntent: Intent): String? {
         @Suppress("DEPRECATION")
         val extraStream = shareIntent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.toString()
         val clip = shareIntent.clipData
@@ -253,14 +261,13 @@ class ShareActivity : AppCompatActivity() {
                 }
             }
         }
-        val url = extractSharedHttpUrl(
+        return extractSharedHttpUrl(
             extraText = shareIntent.getStringExtra(Intent.EXTRA_TEXT),
             clipCandidates = clipCandidates,
             extraStreamUri = extraStream,
             dataUri = shareIntent.dataString,
             extraSubject = shareIntent.getStringExtra(Intent.EXTRA_SUBJECT),
-        ) ?: return null
-        return SharePayload.RemoteUrl(url)
+        )
     }
 
     private fun extractStreamUri(shareIntent: Intent): Uri? {
@@ -276,131 +283,5 @@ class ShareActivity : AppCompatActivity() {
             }
         }
         return null
-    }
-
-    private fun stageLocalMedia(uri: Uri): LocalMediaStageResult {
-        val rawMimeType = contentResolver.getType(uri)
-            ?.substringBefore(';')
-            ?.trim()
-            ?.lowercase()
-            ?: ""
-        val displayName = queryDisplayName(uri)
-        val inferredMimeType = normalizeSharedMimeType(rawMimeType, displayName)
-        Log.i(
-            TAG,
-            "stageLocalMedia uri=$uri rawMime=$rawMimeType inferredMime=$inferredMimeType displayName=$displayName"
-        )
-        if (inferredMimeType !in SUPPORTED_MEDIA_MIME_TYPES) {
-            return LocalMediaStageResult(errorMessageResId = R.string.share_media_unsupported)
-        }
-
-        val staged = runCatching {
-            copyUriToCache(uri, displayName, inferredMimeType)
-        }.getOrNull()
-
-        if (staged == null) {
-            return LocalMediaStageResult(errorMessageResId = R.string.share_media_read_failed)
-        }
-
-        val title = staged.nameWithoutExtension.ifBlank { displayName.substringBeforeLast('.', displayName) }
-        return LocalMediaStageResult(
-            payload = SharePayload.LocalMedia(
-                filePath = staged.absolutePath,
-                mimeType = inferredMimeType,
-                title = title
-            )
-        )
-    }
-
-    private fun copyUriToCache(uri: Uri, displayName: String, mimeType: String): File {
-        pruneStagedFiles()
-        val dir = File(cacheDir, "shared-media").apply { mkdirs() }
-        val ext = when {
-            displayName.contains('.') -> ".${displayName.substringAfterLast('.')}"
-            mimeType == "audio/mpeg" -> ".mp3"
-            mimeType == "audio/mp4" || mimeType == "audio/m4a" || mimeType == "audio/x-m4a" -> ".m4a"
-            mimeType == "audio/aac" || mimeType == "audio/x-aac" -> ".aac"
-            mimeType == "audio/wav" || mimeType == "audio/wave" || mimeType == "audio/x-wav" -> ".wav"
-            mimeType == "audio/flac" || mimeType == "audio/x-flac" -> ".flac"
-            mimeType == "audio/ogg" || mimeType == "application/ogg" -> ".ogg"
-            mimeType == "audio/opus" -> ".opus"
-            mimeType == "video/webm" -> ".webm"
-            else -> ".mp4"
-        }
-        val baseName = sanitizeFilename(displayName.substringBeforeLast('.', displayName))
-        val outFile = File(dir, "${baseName}-${UUID.randomUUID().toString().take(8)}${ext.lowercase()}")
-        contentResolver.openInputStream(uri)?.use { input ->
-            outFile.outputStream().use { output ->
-                input.copyTo(output)
-                output.flush()
-            }
-        } ?: error("No readable input stream for shared media")
-        return outFile
-    }
-
-    private fun queryDisplayName(uri: Uri): String {
-        val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "upload"
-        val cursor: Cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?: return fallback
-        cursor.use {
-            if (!it.moveToFirst()) return fallback
-            val idx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx < 0) return fallback
-            return it.getString(idx)?.takeIf { value -> value.isNotBlank() } ?: fallback
-        }
-    }
-
-    private fun sanitizeFilename(name: String): String {
-        val cleaned = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.', '_')
-        return if (cleaned.isBlank()) "relaytv-upload" else cleaned.take(96)
-    }
-
-    private fun normalizeSharedMimeType(rawMimeType: String, displayName: String): String {
-        val byExtension = when {
-            displayName.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
-            displayName.endsWith(".m4a", ignoreCase = true) -> "audio/m4a"
-            displayName.endsWith(".aac", ignoreCase = true) -> "audio/aac"
-            displayName.endsWith(".wav", ignoreCase = true) -> "audio/wav"
-            displayName.endsWith(".flac", ignoreCase = true) -> "audio/flac"
-            displayName.endsWith(".ogg", ignoreCase = true) -> "application/ogg"
-            displayName.endsWith(".opus", ignoreCase = true) -> "audio/opus"
-            else -> ""
-        }
-        if (byExtension.isNotBlank()) return byExtension
-
-        val byMime = when (rawMimeType) {
-            "application/octet-stream" -> "application/octet-stream"
-            "application/ogg" -> "application/ogg"
-            "audio/aac", "audio/x-aac" -> "audio/aac"
-            "audio/flac", "audio/x-flac" -> "audio/flac"
-            "audio/m4a" -> "audio/m4a"
-            "audio/mpeg", "audio/mp3", "audio/x-mp3" -> "audio/mpeg"
-            "audio/mp4" -> "audio/mp4"
-            "audio/ogg" -> "audio/ogg"
-            "audio/opus" -> "audio/opus"
-            "audio/wav", "audio/wave", "audio/x-wav" -> "audio/wav"
-            "audio/x-m4a" -> "audio/x-m4a"
-            "video/mp4" -> "video/mp4"
-            "video/webm" -> "video/webm"
-            else -> ""
-        }
-        if (byMime.isNotBlank()) return byMime
-
-        return when {
-            displayName.endsWith(".mp4", ignoreCase = true) || displayName.endsWith(".m4v", ignoreCase = true) -> "video/mp4"
-            displayName.endsWith(".webm", ignoreCase = true) -> "video/webm"
-            else -> ""
-        }
-    }
-
-    private fun pruneStagedFiles() {
-        val dir = File(cacheDir, "shared-media")
-        if (!dir.exists()) return
-        val cutoff = System.currentTimeMillis() - (2L * 24L * 60L * 60L * 1000L)
-        dir.listFiles().orEmpty().forEach { file ->
-            if (file.isFile && file.lastModified() < cutoff) {
-                runCatching { file.delete() }
-            }
-        }
     }
 }

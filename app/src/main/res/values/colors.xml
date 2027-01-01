@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- RelayTV brand (dark mode optimized) -->
-    <color name="relaytv_surface">#0F1216</color> <!-- deep charcoal -->
     <color name="relaytv_canvas_dark">#05070D</color>
     <color name="relaytv_canvas_light">#EDF2FF</color>
     <color name="relaytv_primary">#2F7BFF</color> <!-- electric blue -->
@@ -14,6 +13,7 @@
     <color name="relaytv_sheet_card">#141F38</color>
     <color name="relaytv_sheet_card_stroke">#243456</color>
     <color name="relaytv_sheet_divider">#1E2C4A</color>
+    <color name="relaytv_scan_accent">#83C4FF</color>
     <color name="relaytv_text_primary">#F4F8FF</color>
     <color name="relaytv_text_secondary">#9FB3D1</color>
     <color name="relaytv_status_online">#26D07C</color>

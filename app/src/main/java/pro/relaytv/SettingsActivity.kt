@@ -40,11 +40,8 @@ class SettingsActivity : AppCompatActivity() {
         mediaSwitch.setOnCheckedChangeListener { _, checked ->
             AppSettings.setMediaControlsEnabled(this, checked)
             val svc = Intent(this, MediaControlService::class.java)
-            if (checked) {
-                runCatching { startService(svc) }
-            } else {
-                stopService(svc)
-            }
+            // Deliver disable to onStartCommand even if a controller keeps the service bound.
+            runCatching { startService(svc) }.onFailure { if (!checked) stopService(svc) }
         }
         findViewById<LinearLayout>(R.id.rowMediaControls).setOnClickListener {
             mediaSwitch.toggle()

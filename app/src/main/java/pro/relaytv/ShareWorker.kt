@@ -5,25 +5,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
+import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
 class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
 
-    private class ShareFailure(
-        message: String,
-        val retryable: Boolean,
-    ) : Exception(message)
-
     companion object {
-        private const val TAG = "RelayTVShare"
+        const val KEY_HOST_ID = "host_id"
         const val KEY_BASE = "base"
         const val KEY_URL = "url"
         const val KEY_ENDPOINT_PATH = "endpoint_path"
@@ -31,41 +28,31 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
         const val KEY_UPLOAD_MIME_TYPE = "upload_mime_type"
         const val KEY_UPLOAD_TITLE = "upload_title"
         private const val CHANNEL_ID = "relaytv_silent"
-        private const val MAX_RETRY_ATTEMPTS = 3
-        private val FAST_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L)
 
-        internal enum class ExceptionAction {
-            SUCCESS_PROCESSING,
-            RETRY,
-            FAILURE,
-        }
-
-        internal fun canRetryAttempt(runAttemptCount: Int): Boolean =
-            runAttemptCount < MAX_RETRY_ATTEMPTS
-
-        internal fun isTimeoutError(error: Throwable): Boolean {
-            if (error is java.net.SocketTimeoutException || error is java.io.InterruptedIOException) {
-                return true
+        internal fun shareRequest(
+            base: String,
+            endpoint: String,
+            token: String,
+            requestId: String,
+            url: String?,
+            upload: File?,
+            mimeType: String?,
+            title: String?,
+        ): Request {
+            if (upload != null) {
+                val action = if (endpoint == "/play_now") "play" else "enqueue"
+                return Net.postMultipartFile(
+                    url = "$base/ingest/media/$action",
+                    file = upload,
+                    mimeType = mimeType,
+                    title = title,
+                    apiToken = token,
+                )
             }
-            return (error.message ?: "").contains("timeout", ignoreCase = true)
-        }
-
-        internal fun isTransientConnectionError(error: Throwable): Boolean {
-            if (isTimeoutError(error)) return false
-            return error is java.net.ConnectException ||
-                error is java.net.UnknownHostException ||
-                error is java.net.NoRouteToHostException ||
-                error is java.net.SocketException
-        }
-
-        internal fun resolveExceptionAction(
-            isLocalUpload: Boolean,
-            isTimeout: Boolean,
-            runAttemptCount: Int,
-        ): ExceptionAction = when {
-            !isLocalUpload && isTimeout -> ExceptionAction.SUCCESS_PROCESSING
-            canRetryAttempt(runAttemptCount) -> ExceptionAction.RETRY
-            else -> ExceptionAction.FAILURE
+            val payload = JSONObject()
+                .put("url", requireNotNull(url))
+                .put("request_id", requestId)
+            return Net.postJson(base + endpoint, payload.toString(), token)
         }
 
         internal fun extractDetail(body: String): String? {
@@ -225,135 +212,75 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
         return ForegroundInfo(id.hashCode(), notification)
     }
 
+    private val markerDir = File(appContext.noBackupFilesDir, "share-delivery")
+    private val target = ShareTarget(
+        inputData.getString(KEY_HOST_ID),
+        inputData.getString(KEY_BASE)?.trim()?.trimEnd('/').orEmpty(),
+    ) { HostStore.loadHosts(applicationContext) }
+    private val delivery = ShareDelivery(File(markerDir, id.toString()), target)
+
+    override fun onStopped() {
+        delivery.cancel()
+        super.onStopped()
+    }
+
     override fun doWork(): Result {
         val ctx = localizedContext
-        val msgStrings = ShareMessageStrings.fromContext(ctx)
-        val base = inputData.getString(KEY_BASE)?.trim()?.trimEnd('/') ?: return Result.failure()
-        val endpointPath = inputData.getString(KEY_ENDPOINT_PATH)?.trim()?.ifBlank { "/smart" } ?: "/smart"
-        val apiToken = HostStore.getApiTokenForBase(applicationContext, base)
-        val uploadPath = inputData.getString(KEY_UPLOAD_FILE_PATH)?.trim().orEmpty()
-        val localUpload = uploadPath.takeIf { it.isNotBlank() }?.let { File(it) }
-        val displayText = inputData.getString(KEY_UPLOAD_TITLE)?.takeIf { !it.isNullOrBlank() }
-            ?: localUpload?.name
-            ?: sanitizeUrlForDisplay(inputData.getString(KEY_URL))
-            ?: ctx.getString(R.string.share_default_item_label)
+        val strings = ShareMessageStrings.fromContext(ctx)
+        val endpoint = inputData.getString(KEY_ENDPOINT_PATH)?.trim().orEmpty().ifBlank { "/smart" }
+        val url = inputData.getString(KEY_URL)
+        val upload = inputData.getString(KEY_UPLOAD_FILE_PATH)?.takeIf { it.isNotBlank() }?.let(::File)
+        val title = inputData.getString(KEY_UPLOAD_TITLE)?.trim()?.takeIf { it.isNotBlank() }
+        val displayText = title ?: sanitizeUrlForDisplay(url) ?: ctx.getString(R.string.share_default_item_label)
+        val play = endpoint == "/play_now"
 
-        return try {
-            if (localUpload != null && endpointPath == "/play_now") {
-                val playResult = executeWithFastRetry {
-                    uploadAndPlayMedia(base, localUpload, apiToken)
-                }
-                ensureMediaControlService()
-                postNotification(playResult.title, displayText, tapToOpen = true)
-                localUpload.delete()
-                return Result.success()
+        val unavailable = upload != null && !upload.isFile
+        markerDir.mkdirs()
+        pruneDeliveryMarkers()
+        val client = if (upload == null) Net.client else Net.uploadClient
+        val outcome = delivery.send(client, upload != null, runAttemptCount) { token ->
+            if (unavailable || (upload == null && url.isNullOrBlank())) return@send null
+            try {
+                shareRequest(
+                    target.base, endpoint, token, id.toString(), url, upload,
+                    inputData.getString(KEY_UPLOAD_MIME_TYPE), title,
+                )
+            } catch (_: IllegalArgumentException) {
+                null
             }
+        }
 
-            if (localUpload != null) {
-                val enqueueResult = executeWithFastRetry {
-                    uploadAndEnqueueMedia(base, localUpload, apiToken)
-                }
-                ensureMediaControlService()
-                postNotification(enqueueResult.title, displayText, tapToOpen = true)
-                localUpload.delete()
-                return Result.success()
-            }
-
-            val url = inputData.getString(KEY_URL) ?: return Result.failure()
-
-            val payload = JSONObject()
-                .put("url", url)
-                .put("request_id", id.toString())
-                .toString()
-
-            val (code, ok, body) = executeWithFastRetry {
-                val req = Net.postJson(base + endpointPath, payload, apiToken)
-                Net.client.newCall(req).execute().use { resp ->
-                    Triple(resp.code, resp.isSuccessful, resp.body?.string().orEmpty())
-                }
-            }
-            val msg = parseShareResponseMessage(code, ok, body, msgStrings)
-
-            when {
-                ok -> {
-                    localUpload?.delete()
-                    ensureMediaControlService()
-                    postNotification(msg, displayText, tapToOpen = true)
-                    Result.success()
-                }
-                shouldRetry(code) && canRetryAttempt(runAttemptCount) -> Result.retry()
-                else -> {
-                    localUpload?.delete()
-                    postNotification(msg, displayText, tapToOpen = true)
-                    Result.failure()
-                }
-            }
-        } catch (e: ShareFailure) {
-            val canRetry = e.retryable && canRetryAttempt(runAttemptCount)
-            if (!canRetry) {
-                localUpload?.delete()
-                postNotification(
-                    msgStrings.formatSendFailed(e.message.orEmpty()),
-                    displayText,
-                    tapToOpen = true,
+        outcome.finish(upload) {
+            if (outcome.status == ShareStatus.ACCEPTED) ensureMediaControlService()
+            val message = when {
+                outcome.status == ShareStatus.UNCERTAIN -> ctx.getString(R.string.share_status_uncertain)
+                unavailable -> ctx.getString(R.string.share_file_unavailable)
+                upload == null || outcome.code == 401 -> parseShareResponseMessage(
+                    outcome.code, outcome.status == ShareStatus.ACCEPTED, outcome.body, strings,
+                )
+                outcome.status == ShareStatus.ACCEPTED -> if (play) strings.playingNow else strings.enqueued
+                else -> strings.formatSendFailed(
+                    extractDetail(outcome.body) ?: ctx.getString(
+                        if (play) R.string.share_upload_play_failed else R.string.share_upload_enqueue_failed
+                    )
                 )
             }
-            if (canRetry) Result.retry() else Result.failure()
-        } catch (e: Exception) {
-            val reason = (e.message ?: e.javaClass.simpleName).take(80)
-            when (
-                resolveExceptionAction(
-                    isLocalUpload = localUpload != null,
-                    isTimeout = isTimeoutError(e),
-                    runAttemptCount = runAttemptCount,
-                )
-            ) {
-                ExceptionAction.SUCCESS_PROCESSING -> {
-                    ensureMediaControlService()
-                    postNotification(
-                        ctx.getString(R.string.share_status_sent_processing),
-                        displayText,
-                        tapToOpen = true,
-                    )
-                    Result.success()
-                }
-                ExceptionAction.RETRY -> {
-                    Result.retry()
-                }
-                ExceptionAction.FAILURE -> {
-                    localUpload?.delete()
-                    postNotification(
-                        msgStrings.formatSendFailed(reason),
-                        displayText,
-                        tapToOpen = true,
-                    )
-                    Result.failure()
-                }
-            }
+            postNotification(message, displayText)
+        }
+        return when (outcome.status) {
+            ShareStatus.ACCEPTED -> Result.success()
+            ShareStatus.RETRY -> Result.retry()
+            ShareStatus.FAILED, ShareStatus.UNCERTAIN -> Result.failure()
         }
     }
 
-    /**
-     * Retries immediate socket/route failures in-worker to bridge short Wi-Fi or VPN wake-from-sleep
-     * handshakes without waiting 10–30s for JobScheduler backoff.
-     */
-    private fun <T> executeWithFastRetry(block: () -> T): T {
-        var attempt = 0
-        while (true) {
-            try {
-                return block()
-            } catch (e: Exception) {
-                if (isStopped || !isTransientConnectionError(e) || attempt >= FAST_RETRY_DELAYS_MS.size) {
-                    throw e
-                }
-                val delayMs = FAST_RETRY_DELAYS_MS[attempt]
-                attempt += 1
-                try {
-                    Thread.sleep(delayMs)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw e
-                }
+    // Keep markers until WorkManager has committed a terminal state, including across process death.
+    private fun pruneDeliveryMarkers() {
+        runCatching {
+            ShareDelivery.prune(markerDir) { ids ->
+                val query = WorkQuery.Builder.fromIds(ids).build()
+                WorkManager.getInstance(applicationContext).getWorkInfos(query).get()
+                    .filterNot { it.state.isFinished }.mapTo(mutableSetOf()) { it.id }
             }
         }
     }
@@ -366,91 +293,6 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
         }
     }
 
-    private data class UploadPlayResult(
-        val title: String,
-        val playbackMode: String,
-    )
-
-    private data class UploadEnqueueResult(
-        val title: String,
-    )
-
-    private fun uploadAndEnqueueMedia(base: String, file: File, apiToken: String): UploadEnqueueResult {
-        val ctx = localizedContext
-        if (!file.exists() || !file.isFile) {
-            throw ShareFailure(ctx.getString(R.string.share_file_unavailable), retryable = false)
-        }
-        val mimeType = inputData.getString(KEY_UPLOAD_MIME_TYPE)?.trim().orEmpty()
-        val title = inputData.getString(KEY_UPLOAD_TITLE)?.trim().orEmpty()
-        Log.i(TAG, "uploadAndEnqueueMedia file=${file.name} size=${file.length()} mime=$mimeType title=$title")
-        val req = Net.postMultipartFile(
-            url = "$base/ingest/media/enqueue",
-            file = file,
-            mimeType = mimeType.ifBlank { null },
-            title = title.ifBlank { null },
-            apiToken = apiToken,
-        )
-        Net.uploadClient.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                Log.w(TAG, "uploadAndEnqueueMedia failed code=${resp.code} body=${body.take(300)}")
-                val detail = extractDetail(body) ?: ctx.getString(R.string.share_upload_enqueue_failed)
-                throw ShareFailure(detail, retryable = shouldRetry(resp.code))
-            }
-            Log.i(TAG, "uploadAndEnqueueMedia success code=${resp.code} body=${body.take(300)}")
-            val json = JSONObject(body)
-            val result = json.optJSONObject("result")
-            val enqueuedLabel = ctx.getString(R.string.share_status_enqueued)
-            val titleText = when (result?.optString("status")) {
-                "queued" -> enqueuedLabel
-                else -> enqueuedLabel
-            }
-            return UploadEnqueueResult(title = titleText)
-        }
-    }
-
-    private fun uploadAndPlayMedia(base: String, file: File, apiToken: String): UploadPlayResult {
-        val ctx = localizedContext
-        if (!file.exists() || !file.isFile) {
-            throw ShareFailure(ctx.getString(R.string.share_file_unavailable), retryable = false)
-        }
-        val mimeType = inputData.getString(KEY_UPLOAD_MIME_TYPE)?.trim().orEmpty()
-        val title = inputData.getString(KEY_UPLOAD_TITLE)?.trim().orEmpty()
-        Log.i(TAG, "uploadAndPlayMedia file=${file.name} size=${file.length()} mime=$mimeType title=$title")
-        val req = Net.postMultipartFile(
-            url = "$base/ingest/media/play",
-            file = file,
-            mimeType = mimeType.ifBlank { null },
-            title = title.ifBlank { null },
-            apiToken = apiToken,
-        )
-        Net.uploadClient.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                Log.w(TAG, "uploadAndPlayMedia failed code=${resp.code} body=${body.take(300)}")
-                val detail = extractDetail(body) ?: ctx.getString(R.string.share_upload_play_failed)
-                throw ShareFailure(detail, retryable = shouldRetry(resp.code))
-            }
-            Log.i(TAG, "uploadAndPlayMedia success code=${resp.code} body=${body.take(300)}")
-            val json = JSONObject(body)
-            val playbackMode = json.optString("playback_mode").trim()
-            val playingNowLabel = ctx.getString(R.string.share_status_playing_now)
-            val message = when (playbackMode) {
-                "progressive" -> playingNowLabel
-                "full_upload" -> playingNowLabel
-                else -> playingNowLabel
-            }
-            return UploadPlayResult(
-                title = message,
-                playbackMode = playbackMode,
-            )
-        }
-    }
-
-    private fun shouldRetry(code: Int): Boolean {
-        return code == 408 || code == 429 || code >= 500
-    }
-
     private fun ensureNotificationChannel(nm: NotificationManager) {
         val ch = NotificationChannel(
             CHANNEL_ID,
@@ -460,7 +302,7 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
         nm.createNotificationChannel(ch)
     }
 
-    private fun postNotification(title: String, text: String, tapToOpen: Boolean) {
+    private fun postNotification(title: String, text: String) {
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannel(nm)
 
@@ -472,19 +314,18 @@ class ShareWorker(appContext: Context, params: WorkerParameters) : Worker(appCon
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
 
-        if (tapToOpen) {
-            val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            val pending = PendingIntent.getActivity(
-                applicationContext,
-                0,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.setContentIntent(pending)
+        val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
+        val pending = PendingIntent.getActivity(
+            applicationContext,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        builder.setContentIntent(pending)
 
-        nm.notify(id.hashCode(), builder.build())
+        // WorkManager cancels the untagged foreground notification when this worker finishes.
+        nm.notify("share-result-$id", id.hashCode(), builder.build())
     }
 }

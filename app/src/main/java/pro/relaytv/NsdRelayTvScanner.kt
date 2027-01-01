@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
@@ -14,12 +15,25 @@ data class DiscoveredRelayTvServer(
     val path: String,
 )
 
+/** An endpoint stays visible until the last service advertising it disappears. */
+internal class ResolvedServices {
+    private val byName = linkedMapOf<String, DiscoveredRelayTvServer>()
+
+    fun update(name: String, server: DiscoveredRelayTvServer): Boolean =
+        byName.put(name, server) != server
+
+    fun remove(name: String): Boolean = byName.remove(name) != null
+
+    fun snapshot() = byName.values.distinctBy { it.baseUrl }
+}
+
 class NsdRelayTvScanner(context: Context) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var currentResolve: NsdManager.ResolveListener? = null
     private var timeoutRunnable: Runnable? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -38,35 +52,21 @@ class NsdRelayTvScanner(context: Context) {
     fun scan(timeoutMs: Long = 8_000L, callback: Callback) {
         stop()
 
-        val found = linkedMapOf<String, DiscoveredRelayTvServer>()
-        val serviceNameToBase = mutableMapOf<String, String>()
-        val pendingResolves = ArrayDeque<NsdServiceInfo>()
-        val retryCounts = mutableMapOf<String, Int>()
+        val found = ResolvedServices()
+        // Keep the in-flight entry in the queue so repeated announcements coalesce.
+        val pendingResolves = linkedMapOf<String, NsdServiceInfo>()
         var resolveInFlight = false
-        var finished = false
+        lateinit var listener: NsdManager.DiscoveryListener
 
-        fun sortedServers(): List<DiscoveredRelayTvServer> =
-            found.values.sortedWith(compareBy({ it.name.lowercase() }, { it.baseUrl }))
+        fun isActive() = discoveryListener === listener
 
-        fun emitUpdate() {
-            val snapshot = sortedServers()
-            uiHandler.post { callback.onUpdate(snapshot) }
+        fun finish(error: String? = null) {
+            if (!isActive()) return
+            stop()
+            if (error == null) callback.onFinished(found.snapshot()) else callback.onError(error)
         }
 
-        fun emitError(message: String) {
-            uiHandler.post { callback.onError(message) }
-        }
-
-        fun finish() {
-            if (finished) return
-            finished = true
-            pendingResolves.clear()
-            resolveInFlight = false
-            val snapshot = sortedServers()
-            uiHandler.post { callback.onFinished(snapshot) }
-        }
-
-        fun upsertResolved(info: NsdServiceInfo) {
+        fun upsertResolved(key: String, info: NsdServiceInfo) {
             val attributes = info.attributes
             val serviceTag = attributes?.get("service")?.toUtf8()?.lowercase()
             if (!serviceTag.isNullOrBlank() && serviceTag != "relaytv") return
@@ -80,94 +80,93 @@ class NsdRelayTvScanner(context: Context) {
             val name = attributes?.get("name")?.toUtf8()?.takeIf { it.isNotBlank() }
                 ?: rawServiceName.ifBlank { localizedContext().getString(R.string.app_name) }
 
-            if (rawServiceName.isNotEmpty()) {
-                serviceNameToBase[rawServiceName] = base
-            }
             val server = DiscoveredRelayTvServer(name = name, baseUrl = base, path = path)
-            found[base] = server
-            emitUpdate()
+            // Keep existing rows in place as additional servers arrive.
+            if (found.update(key, server)) callback.onUpdate(found.snapshot())
         }
 
-        lateinit var drainResolveQueue: () -> Unit
-        drainResolveQueue = {
-            if (!finished && !resolveInFlight && pendingResolves.isNotEmpty()) {
-                val next = pendingResolves.removeFirst()
-                resolveInFlight = true
-                resolveServiceCompat(next, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                        uiHandler.post {
-                            resolveInFlight = false
-                            if (finished) return@post
-                            val key = serviceInfo.serviceName.trim()
-                            val attempts = (retryCounts[key] ?: 0) + 1
-                            if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && attempts <= 3) {
-                                retryCounts[key] = attempts
-                                pendingResolves.addFirst(serviceInfo)
-                                uiHandler.postDelayed({ drainResolveQueue() }, 50L)
-                            } else {
-                                drainResolveQueue()
-                            }
+        fun drainResolveQueue(retryCount: Int = 0) {
+            if (!isActive() || resolveInFlight) return
+            val next = pendingResolves.values.firstOrNull() ?: return
+            val key = next.serviceName.trim()
+            resolveInFlight = true
+            val resolve = object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    uiHandler.post {
+                        if (!isActive()) return@post
+                        currentResolve = null
+                        val retryDelay = when (errorCode) {
+                            NsdManager.FAILURE_ALREADY_ACTIVE -> if (retryCount < 3) 50L else null
+                            NsdManager.FAILURE_INTERNAL_ERROR, NsdManager.FAILURE_MAX_LIMIT ->
+                                if (retryCount == 0) 200L else null
+                            else -> null
                         }
+                        if (retryDelay != null && pendingResolves[key] === next) {
+                            uiHandler.postDelayed({
+                                resolveInFlight = false
+                                drainResolveQueue(if (pendingResolves[key] === next) retryCount + 1 else 0)
+                            }, retryDelay)
+                            return@post
+                        }
+                        resolveInFlight = false
+                        if (pendingResolves[key] === next) pendingResolves.remove(key)
+                        drainResolveQueue()
                     }
+                }
 
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        uiHandler.post {
-                            resolveInFlight = false
-                            if (!finished) {
-                                upsertResolved(serviceInfo)
-                                drainResolveQueue()
-                            }
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    uiHandler.post {
+                        if (!isActive()) return@post
+                        resolveInFlight = false
+                        currentResolve = null
+                        // A lost service may have been re-announced during resolution.
+                        if (pendingResolves[key] === next) {
+                            pendingResolves.remove(key)
+                            upsertResolved(key, serviceInfo)
                         }
+                        drainResolveQueue()
                     }
-                })
+                }
+            }
+            currentResolve = resolve
+            try {
+                resolveServiceCompat(next, resolve)
+            } catch (_: RuntimeException) {
+                resolve.onResolveFailed(next, NsdManager.FAILURE_INTERNAL_ERROR)
             }
         }
 
-        val listener = object : NsdManager.DiscoveryListener {
+        listener = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                emitError(localizedContext().getString(R.string.discovery_start_failed_code, errorCode))
-                stop()
-                finish()
+                uiHandler.post { finish(localizedContext().getString(R.string.discovery_start_failed_code, errorCode)) }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                emitError(localizedContext().getString(R.string.discovery_stop_failed_code, errorCode))
-                stop()
-                finish()
+                uiHandler.post { finish(localizedContext().getString(R.string.discovery_stop_failed_code, errorCode)) }
             }
 
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
             override fun onDiscoveryStopped(serviceType: String) {
-                finish()
+                uiHandler.post { finish() }
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.equals(SERVICE_TYPE, ignoreCase = true)) return
+                if (!serviceInfo.serviceType.orEmpty().trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), ignoreCase = true)) return
                 uiHandler.post {
-                    if (finished) return@post
+                    if (!isActive()) return@post
                     val name = serviceInfo.serviceName.trim()
-                    if (pendingResolves.none { it.serviceName.trim() == name }) {
-                        pendingResolves.addLast(serviceInfo)
-                        drainResolveQueue()
-                    }
+                    if (pendingResolves.putIfAbsent(name, serviceInfo) == null) drainResolveQueue()
                 }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 uiHandler.post {
+                    if (!isActive()) return@post
                     val rawServiceName = serviceInfo.serviceName.trim()
-                    pendingResolves.removeAll { it.serviceName.trim() == rawServiceName }
-                    val mappedBase = serviceNameToBase.remove(rawServiceName)
-                    val fallbackBase = nsdHostAddress(serviceInfo)
-                        .takeIf { it.isNotBlank() && serviceInfo.port > 0 }
-                        ?.let { ip ->
-                            val host = if (ip.contains(":")) "[$ip]" else ip
-                            HostStore.normalizeBaseUrl("http://$host:${serviceInfo.port}")
-                        }
-                    val base = mappedBase ?: fallbackBase ?: return@post
-                    if (found.remove(base) != null) {
-                        emitUpdate()
+                    pendingResolves.remove(rawServiceName)
+                    if (found.remove(rawServiceName)) {
+                        callback.onUpdate(found.snapshot())
                     }
                 }
             }
@@ -179,19 +178,30 @@ class NsdRelayTvScanner(context: Context) {
             nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }.isSuccess
         if (!started) {
-            emitError(localizedContext().getString(R.string.discovery_unable_to_start))
-            stop()
-            finish()
+            finish(localizedContext().getString(R.string.discovery_unable_to_start))
             return
         }
 
-        timeoutRunnable = Runnable { stop() }.also { uiHandler.postDelayed(it, timeoutMs) }
+        // A name can arrive just before the deadline, while its address is still resolving.
+        val deadline = Runnable {
+            if (pendingResolves.isEmpty()) {
+                finish()
+            } else {
+                timeoutRunnable = Runnable { finish() }.also { uiHandler.postDelayed(it, 1_500L) }
+            }
+        }
+        timeoutRunnable = deadline
+        uiHandler.postDelayed(deadline, timeoutMs)
     }
 
     fun stop() {
         timeoutRunnable?.let { uiHandler.removeCallbacks(it) }
         timeoutRunnable = null
 
+        if (Build.VERSION.SDK_INT >= 34) {
+            currentResolve?.let { runCatching { nsdManager.stopServiceResolution(it) } }
+        }
+        currentResolve = null
         discoveryListener?.let { listener ->
             runCatching { nsdManager.stopServiceDiscovery(listener) }
         }

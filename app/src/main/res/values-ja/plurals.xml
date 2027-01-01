@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="discovery_count">
+        <item quantity="other">%d 台のサーバーを検出</item>
+    </plurals>
+    <plurals name="discovery_add">
+        <item quantity="other">%d 台を追加</item>
+    </plurals>
+</resources>

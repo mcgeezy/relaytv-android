@@ -340,6 +340,54 @@ class RelayRealtimeClientTest {
     }
 
     @Test
+    fun disabledTransportsAreRediscoveredAfterBackoff() {
+        val server = MockWebServer().also { it.start(); servers += it }
+        server.enqueue(MockResponse().setBody(
+            """{"protocol_version":1,"websocket":{"enabled":false},"sse":{"enabled":false}}"""
+        ))
+        server.enqueue(capabilityResponse())
+        val attempt = CountDownLatch(1)
+        val client = RelayRealtimeClient(
+            webSocketFactory = WebSocket.Factory { request, _ ->
+                FakeWebSocket(request).also { attempt.countDown() }
+            },
+            listener = EmptyRealtimeListener(),
+        ).also { clients += it }
+
+        client.start(configFor(server, "disabled"))
+        assertTrue(attempt.await(4, TimeUnit.SECONDS))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun stalledHandshakesCancelBothTransportsAndRediscover() {
+        val server = capabilityServer()
+        server.enqueue(capabilityResponse())
+        val sockets = Collections.synchronizedList(mutableListOf<FakeWebSocket>())
+        val sources = Collections.synchronizedList(mutableListOf<FakeEventSource>())
+        val attempts = CountDownLatch(2)
+        val client = RelayRealtimeClient(
+            webSocketFactory = WebSocket.Factory { request, _ ->
+                FakeWebSocket(request).also {
+                    sockets += it
+                    attempts.countDown()
+                }
+            },
+            eventSourceFactory = EventSource.Factory { request, _ ->
+                FakeEventSource(request).also { sources += it }
+            },
+            watchdogTimeoutOverrideMs = 100,
+            listener = EmptyRealtimeListener(),
+        ).also { clients += it }
+
+        client.start(configFor(server, "stalled"))
+        assertTrue(attempts.await(4, TimeUnit.SECONDS))
+        assertTrue(sockets.first().cancelled)
+        assertTrue(sources.first().cancelled)
+        assertFalse(client.isPushHealthy())
+    }
+
+    @Test
     fun silentPushTransportsExpireThroughActivityWatchdog() {
         val server = capabilityServer()
         val websocketConnected = CountDownLatch(1)
