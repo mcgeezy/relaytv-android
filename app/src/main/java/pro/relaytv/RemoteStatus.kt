@@ -1,6 +1,8 @@
 package pro.relaytv
 
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 data class RemoteDvrStatus(
     val supported: Boolean = false,
@@ -70,22 +72,31 @@ data class RemoteStatus(
     companion object {
         val IDLE = RemoteStatus()
 
-        fun parse(body: String): RemoteStatus {
-            val o = try {
-                JSONObject(body)
-            } catch (_: Exception) {
-                return IDLE
-            }
-            return parse(o)
+        fun parse(body: String): RemoteStatus =
+            requireNotNull(parseOrNull(body)) { "Invalid playback status" }
+
+        internal fun parseOrNull(body: String): RemoteStatus? = try {
+            val input = JSONTokener(body)
+            val status = input.nextValue() as? JSONObject
+            if (status != null && input.nextClean() == '\u0000') parseOrNull(status) else null
+        } catch (_: JSONException) {
+            null
         }
 
-        fun parse(o: JSONObject): RemoteStatus {
+        internal fun parseOrNull(o: JSONObject): RemoteStatus? {
+            // An empty object or error envelope is not an explicit idle snapshot.
+            if (playbackFlags.none(o::has)) return null
+            try {
+                for (key in playbackFlags) if (o.has(key)) o.getBoolean(key)
+            } catch (_: JSONException) {
+                return null
+            }
 
             fun num(vararg keys: String): Double? {
                 for (k in keys) {
                     if (o.has(k) && !o.isNull(k)) {
                         val v = o.optDouble(k, Double.NaN)
-                        if (!v.isNaN()) return v
+                        if (v.isFinite()) return v
                     }
                 }
                 return null
@@ -114,6 +125,8 @@ data class RemoteStatus(
                 dvr = RemoteDvrStatus.parse(o.optJSONObject("dvr")),
             )
         }
+
+        private val playbackFlags = listOf("playing", "is_playing", "play", "paused", "is_paused", "pause")
     }
 
     /** Merge the compact realtime playback snapshot over the last full status. */

@@ -34,7 +34,8 @@ class RelayRemotePlayer(
         fun onSetVolume(percent: Int)
     }
 
-    private var status: RemoteStatus = RemoteStatus.IDLE
+    private val playback = RemotePlayback()
+    private val status get() = playback.status
     private var serverName: String = "RelayTV"
     private var artworkBytes: ByteArray? = null
     private var hasPublishedInitialState = false
@@ -43,10 +44,6 @@ class RelayRemotePlayer(
     private var cachedMetadataArtist: String? = null
     private var cachedMetadataArtwork: ByteArray? = null
     private var cachedMediaMetadata: MediaMetadata? = null
-
-    // Anchor for extrapolating the playback position between server updates.
-    private var anchorPositionMs: Long = 0
-    private var anchorElapsedRealtime: Long = SystemClock.elapsedRealtime()
 
     companion object {
         // Placeholder neighbours let controllers issue next/previous, which we
@@ -61,42 +58,32 @@ class RelayRemotePlayer(
 
     /** Must be called on the application looper. */
     fun updateStatus(newStatus: RemoteStatus, newServerName: String, artwork: ByteArray?) {
-        val currentExtrapolatedMs = extrapolatedPositionMs()
+        val now = SystemClock.elapsedRealtime()
         val shouldInvalidate = !hasPublishedInitialState ||
             newServerName != serverName ||
             artwork !== artworkBytes ||
             shouldInvalidatePlayerState(
                 previous = status,
                 next = newStatus,
-                extrapolatedPositionMs = currentExtrapolatedMs,
+                extrapolatedPositionMs = playback.positionMs(now),
             )
-        status = newStatus
+        playback.update(newStatus, now)
         serverName = newServerName
         artworkBytes = artwork
-        setPositionAnchor((newStatus.positionSec ?: 0.0) * 1000.0)
+        if (!newStatus.active) {
+            cachedMediaMetadata = null
+            cachedMetadataArtwork = null
+        }
         if (shouldInvalidate) {
             hasPublishedInitialState = true
             invalidateState()
         }
     }
 
-    fun isActive(): Boolean = status.active
-
-    private fun setPositionAnchor(positionMs: Double) {
-        anchorPositionMs = positionMs.toLong().coerceAtLeast(0)
-        anchorElapsedRealtime = SystemClock.elapsedRealtime()
-    }
-
-    private fun extrapolatedPositionMs(): Long {
-        var pos = anchorPositionMs
-        if (status.playing && !status.paused) {
-            pos += SystemClock.elapsedRealtime() - anchorElapsedRealtime
-        }
-        val durationMs = status.effectiveDurationSec?.let { (it * 1000).toLong() }
-        if (durationMs != null && durationMs > 0) {
-            pos = pos.coerceAtMost(durationMs)
-        }
-        return pos.coerceAtLeast(0)
+    internal fun updateArtwork(bytes: ByteArray) {
+        if (!status.active || artworkBytes === bytes) return
+        artworkBytes = bytes
+        invalidateState()
     }
 
     override fun getState(): State {
@@ -174,7 +161,7 @@ class RelayRemotePlayer(
             .setCurrentMediaItemIndex(1)
             .setPlaybackState(Player.STATE_READY)
             .setPlayWhenReady(!s.paused, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
-            .setContentPositionMs { extrapolatedPositionMs() }
+            .setContentPositionMs { playback.positionMs(SystemClock.elapsedRealtime()) }
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(30_000)
             .setMaxSeekToPreviousPositionMs(3_000)
@@ -195,8 +182,7 @@ class RelayRemotePlayer(
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         // Optimistic local update; the next poll confirms the real state.
-        status = status.copy(paused = !playWhenReady, playing = true)
-        setPositionAnchor(extrapolatedPositionMs().toDouble())
+        playback.setPlayWhenReady(playWhenReady, SystemClock.elapsedRealtime())
         listener.onSetPaused(!playWhenReady)
         return Futures.immediateVoidFuture()
     }
@@ -212,7 +198,7 @@ class RelayRemotePlayer(
             else -> {
                 val rawTargetMs = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0)
                 val targetSec = status.clampSeekSec(rawTargetMs / 1000.0)
-                setPositionAnchor(targetSec * 1000.0)
+                playback.seek((targetSec * 1000).toLong(), SystemClock.elapsedRealtime())
                 listener.onSeekTo(targetSec)
             }
         }
@@ -220,14 +206,14 @@ class RelayRemotePlayer(
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        status = RemoteStatus.IDLE
+        playback.update(RemoteStatus.IDLE, SystemClock.elapsedRealtime())
         listener.onStop()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> {
         val vol = deviceVolume.coerceIn(0, 100)
-        status = status.copy(volumePercent = vol)
+        playback.setVolume(vol)
         listener.onSetVolume(vol)
         return Futures.immediateVoidFuture()
     }
@@ -239,4 +225,37 @@ class RelayRemotePlayer(
         handleSetDeviceVolume((status.volumePercent ?: 0) - 5, flags)
 
     override fun handleRelease(): ListenableFuture<*> = Futures.immediateVoidFuture()
+}
+
+/** Playback clock between server snapshots, including optimistic local controls. */
+internal class RemotePlayback {
+    var status = RemoteStatus.IDLE
+        private set
+    private var anchorMs = 0L
+    private var anchoredAtMs = 0L
+
+    fun positionMs(nowMs: Long): Long {
+        val elapsed = if (status.playing && !status.paused) nowMs - anchoredAtMs else 0L
+        val duration = status.effectiveDurationSec?.let { (it * 1000).toLong() } ?: Long.MAX_VALUE
+        return (anchorMs + elapsed).coerceIn(0L, duration)
+    }
+
+    fun update(next: RemoteStatus, nowMs: Long) {
+        status = next
+        seek(((next.positionSec ?: 0.0) * 1000).toLong(), nowMs)
+    }
+
+    fun seek(positionMs: Long, nowMs: Long) {
+        anchorMs = positionMs.coerceAtLeast(0L)
+        anchoredAtMs = nowMs
+    }
+
+    fun setPlayWhenReady(play: Boolean, nowMs: Long) {
+        seek(positionMs(nowMs), nowMs)
+        status = status.copy(paused = !play, playing = true)
+    }
+
+    fun setVolume(percent: Int) {
+        status = status.copy(volumePercent = percent)
+    }
 }

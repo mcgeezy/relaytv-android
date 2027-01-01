@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
@@ -35,8 +36,7 @@ class MediaControlService : MediaSessionService() {
     private var realtimeIdentity: String? = null
     private var realtimeOwner = 0L
     private var pushHealthy = false
-    private var pollCall: Call? = null
-    private var pollGeneration = 0L
+    private val pollRequest = MediaRequest { handler.post(it) }
     private val mediaState = MediaStatusState()
     private val authoritativeRefreshState = AuthoritativeRefreshState()
 
@@ -51,38 +51,32 @@ class MediaControlService : MediaSessionService() {
     }
     private var artworkUrl: String? = null
     private var artworkBytes: ByteArray? = null
-    private var artworkCall: Call? = null
+    private val artworkRequest = MediaRequest { handler.post(it) }
+    private val retryArtwork = Runnable { artworkUrl?.let(::loadArtwork) }
 
     private val pollRunnable = Runnable { poll() }
     private val idleStopRunnable = Runnable { stopIfStillIdle() }
     private val connectivityManager by lazy { getSystemService(ConnectivityManager::class.java) }
     private var networkCallbackRegistered = false
+    private var currentNetwork: Network? = null
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             handler.post {
-                disconnectedAtMs = null
-                handler.removeCallbacks(disconnectedStateExpiry)
-                consecutivePollFailures = 0
-                pushHealthy = false
-                if (realtimeIdentity == null) {
-                    synchronizeActiveHost()
-                } else {
-                    realtimeClient?.restart()?.let { realtimeOwner = it }
-                    schedulePoll(0)
-                }
+                if (!networkCallbackRegistered || currentNetwork == network) return@post
+                currentNetwork = network
+                synchronizeActiveHost(networkChanged = true)
             }
         }
 
         override fun onLost(network: Network) {
             handler.post {
+                if (!networkCallbackRegistered || currentNetwork != network) return@post
+                currentNetwork = null
                 if (connectivityManager.activeNetwork == null && disconnectedAtMs == null) {
                     disconnectedAtMs = SystemClock.elapsedRealtime()
-                    handler.removeCallbacks(pollRunnable)
                     retireRealtime()
                     // Retain controls briefly across handovers, then clear stale playback.
                     // No further poll failures will arrive to drive expiry while offline.
-                    artworkCall?.cancel()
-                    artworkCall = null
                     handler.postDelayed(disconnectedStateExpiry, STALE_STATUS_GRACE_MS)
                     handler.removeCallbacks(idleStopRunnable)
                     handler.postDelayed(idleStopRunnable, UNREACHABLE_STOP_MS)
@@ -100,7 +94,7 @@ class MediaControlService : MediaSessionService() {
         private const val IDLE_STOP_MS = 5 * 60_000L
         private const val UNREACHABLE_STOP_MS = 90_000L
         private const val STALE_STATUS_GRACE_MS = 30_000L
-        private const val MAX_ARTWORK_BYTES = 3L * 1024 * 1024
+        private const val ARTWORK_RETRY_MS = 30_000L
     }
 
     private val playerListener = object : RelayRemotePlayer.Listener {
@@ -146,34 +140,35 @@ class MediaControlService : MediaSessionService() {
                 transport: RelayRealtimeClient.Transport?,
             ) {
                 handler.post {
-                    if (!acceptRealtimeCallback(owner, identity)) return@post
+                    if (hostForCallback(owner, identity) == null) return@post
                     pushHealthy = transport != null
-                    if (pushHealthy) {
+                    if (pushHealthy && !authoritativeRefreshState.followUpRequired() && mediaState.status != null) {
                         handler.removeCallbacks(pollRunnable)
-                    } else if (pollCall == null) {
+                    } else if (!pollRequest.inFlight) {
                         schedulePoll(0)
                     }
                 }
             }
 
             override fun onEvent(owner: Long, identity: String, event: String, data: JSONObject) {
-                if (event == "hello" || event == "ping") return
+                if (event != "status" && event != "playback" && event != "queue" && event != "jellyfin") return
                 handler.post {
-                    if (!acceptRealtimeCallback(owner, identity)) return@post
-                    applyRealtimeEvent(event, data)
+                    val host = hostForCallback(owner, identity) ?: return@post
+                    applyRealtimeEvent(host, event, data)
                 }
             }
 
             override fun onAuthoritativeRefreshRequired(owner: Long, identity: String) {
                 handler.post {
-                    if (!acceptRealtimeCallback(owner, identity)) return@post
+                    if (hostForCallback(owner, identity) == null) return@post
                     requestAuthoritativeRefresh(0)
                 }
             }
         })
-        registerNetworkCallback()
-
-        synchronizeActiveHost()
+        if (AppSettings.isMediaControlsEnabled(this)) {
+            registerNetworkCallback()
+            synchronizeActiveHost()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -181,10 +176,10 @@ class MediaControlService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         if (!AppSettings.isMediaControlsEnabled(this)) {
-            realtimeClient?.stop()
-            stopSelf()
+            stopMonitoring()
             return START_NOT_STICKY
         }
+        registerNetworkCallback()
         // Keep the idle timer fresh while the app keeps nudging us.
         lastActiveAt = SystemClock.elapsedRealtime()
         if (disconnectedAtMs == null) {
@@ -196,11 +191,8 @@ class MediaControlService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        pollGeneration += 1
-        pollCall?.cancel()
-        pollCall = null
-        artworkCall?.cancel()
-        artworkCall = null
+        pollRequest.cancel()
+        artworkRequest.cancel()
         realtimeIdentity = null
         realtimeOwner = 0L
         pushHealthy = false
@@ -220,81 +212,45 @@ class MediaControlService : MediaSessionService() {
 
     private fun schedulePoll(delayMs: Long) {
         handler.removeCallbacks(pollRunnable)
-        if (disconnectedAtMs == null) handler.postDelayed(pollRunnable, delayMs)
+        if (disconnectedAtMs == null && realtimeIdentity != null) handler.postDelayed(pollRunnable, delayMs)
     }
 
     private fun poll() {
         if (disconnectedAtMs != null) return
         if (!AppSettings.isMediaControlsEnabled(this)) {
-            realtimeClient?.stop()
-            stopSelf()
+            stopMonitoring()
             return
         }
         val host = HostStore.getActiveHost(this)
-        val base = host?.let { HostStore.normalizeBaseUrl(it.baseUrl) }
+        val base = host?.baseUrl
         if (host == null || base.isNullOrBlank()) {
-            val defaultBrand = getString(R.string.app_name)
-            retireRealtime()
-            clearMediaState(defaultBrand)
-            renderStatus(RemoteStatus.IDLE, defaultBrand, base = null)
-            stopSelf()
+            stopMonitoring()
             return
         }
         val resolvedName = host.name.ifBlank { getString(R.string.app_name) }
-        ensureRealtime(host, base)
-        val owner = ++pollGeneration
+        ensureRealtime(host)
+        val owner = realtimeOwner
+        val identity = identityFor(host)
         val stateOwner = mediaState.beginPoll()
         authoritativeRefreshState.beginPoll()
-        pollCall?.cancel()
         val call = Net.client.newCall(Net.get("$base/status", host.apiToken))
-        pollCall = call
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                handler.post {
-                    if (owner != pollGeneration || pollCall !== call) return@post
-                    pollCall = null
-                    if (!mediaState.isCurrent(stateOwner)) {
-                        authoritativeRefreshState.pollInvalidated()
-                        if (!schedulePendingAuthoritativeRefresh() && !pushHealthy) schedulePoll(0)
-                        return@post
-                    }
-                    authoritativeRefreshState.pollCompleted()
-                    handlePollFailure(resolvedName, base)
-                    schedulePendingAuthoritativeRefresh()
-                }
+        pollRequest.status(call) { status ->
+            if (hostForCallback(owner, identity) == null) return@status
+            if (!mediaState.isCurrent(stateOwner)) {
+                authoritativeRefreshState.pollInvalidated()
+                if (!schedulePendingAuthoritativeRefresh() && !pushHealthy) schedulePoll(0)
+                return@status
             }
-
-            override fun onResponse(call: Call, response: Response) {
-                val status = response.use { resp ->
-                    if (resp.isSuccessful) RemoteStatus.parse(resp.body?.string().orEmpty()) else null
-                }
-                handler.post {
-                    if (owner != pollGeneration || pollCall !== call) return@post
-                    pollCall = null
-                    if (!mediaState.isCurrent(stateOwner)) {
-                        authoritativeRefreshState.pollInvalidated()
-                        if (!schedulePendingAuthoritativeRefresh() && !pushHealthy) schedulePoll(0)
-                        return@post
-                    }
-                    authoritativeRefreshState.pollCompleted()
-                    if (status == null) {
-                        handlePollFailure(resolvedName, base)
-                    } else {
-                        consecutivePollFailures = 0
-                        if (
-                            mediaState.acceptPoll(
-                                stateOwner,
-                                status,
-                                SystemClock.elapsedRealtime(),
-                            )
-                        ) {
-                            renderStatus(status, resolvedName, base)
-                        }
-                    }
-                    schedulePendingAuthoritativeRefresh()
-                }
+            authoritativeRefreshState.pollCompleted()
+            if (status == null) {
+                handlePollFailure(resolvedName, base)
+            } else {
+                consecutivePollFailures = 0
+                mediaState.acceptPoll(stateOwner, status, SystemClock.elapsedRealtime())
+                renderStatus(status, resolvedName, base)
             }
-        })
+            schedulePendingAuthoritativeRefresh()
+        }
     }
 
     private fun serverName(): String {
@@ -320,18 +276,17 @@ class MediaControlService : MediaSessionService() {
                 disconnectedAtMs = disconnectedAtMs,
             ) ?: 0L
             if (remaining <= 0L) {
-                player.updateStatus(RemoteStatus.IDLE, serverName, null)
-                stopSelf()
+                stopMonitoring()
                 return
             }
             handler.removeCallbacks(idleStopRunnable)
             handler.postDelayed(idleStopRunnable, remaining)
         }
 
-        ensureArtwork(base, status.thumbnail)
+        ensureArtwork(base, status.thumbnail.takeIf { status.active })
         player.updateStatus(status, serverName, artworkBytes)
 
-        if (!pushHealthy) {
+        if (!pushHealthy || consecutivePollFailures > 0) {
             val delay = pollDelayForStatusMs(
                 status = status,
                 consecutiveFailures = consecutivePollFailures,
@@ -346,10 +301,9 @@ class MediaControlService : MediaSessionService() {
 
     private fun handlePollFailure(serverName: String, base: String) {
         val now = SystemClock.elapsedRealtime()
-        val retained = mediaState.retained(now, STALE_STATUS_GRACE_MS)
-        if (retained != null) {
-            renderStatus(retained, serverName, base)
-            val remaining = mediaState.remainingRetentionMs(now, STALE_STATUS_GRACE_MS) ?: 0L
+        val remaining = mediaState.remainingRetentionMs(now, STALE_STATUS_GRACE_MS)
+        if (remaining != null) {
+            // Leave the player and its advancing position alone until the grace period expires.
             schedulePoll(retainedStatusRecheckDelayMs(remaining, POLL_PLAYING_MS))
         } else {
             consecutivePollFailures += 1
@@ -366,21 +320,19 @@ class MediaControlService : MediaSessionService() {
 
     private fun requestAuthoritativeRefresh(delayMs: Long) {
         authoritativeRefreshState.request()
-        if (pollCall == null) schedulePoll(delayMs)
+        if (!pollRequest.inFlight) schedulePoll(delayMs)
     }
 
-    private fun applyRealtimeEvent(event: String, data: JSONObject) {
-        val host = HostStore.getActiveHost(this) ?: return
-        val base = HostStore.normalizeBaseUrl(host.baseUrl) ?: return
+    private fun applyRealtimeEvent(host: RelayHost, event: String, data: JSONObject) {
+        val base = host.baseUrl
         val name = host.name.ifBlank { getString(R.string.app_name) }
         when (event) {
             "status" -> {
+                val status = RemoteStatus.parseOrNull(data) ?: return
                 consecutivePollFailures = 0
                 authoritativeRefreshState.authoritativeStatusReceived()
-                val status = mediaState.acceptRealtime(
-                    RemoteStatus.parse(data),
-                    SystemClock.elapsedRealtime(),
-                )
+                if (pushHealthy) handler.removeCallbacks(pollRunnable)
+                mediaState.acceptRealtime(status, SystemClock.elapsedRealtime())
                 renderStatus(status, name, base)
             }
             "playback" -> {
@@ -393,73 +345,63 @@ class MediaControlService : MediaSessionService() {
                 }
             }
             "queue", "jellyfin" -> requestAuthoritativeRefresh(POLL_AFTER_COMMAND_MS)
-            "hello", "ping" -> Unit
         }
     }
 
-    private fun synchronizeActiveHost() {
-        if (disconnectedAtMs != null) {
-            if (runCatching { connectivityManager.activeNetwork != null }.getOrDefault(false)) {
-                disconnectedAtMs = null
-                handler.removeCallbacks(disconnectedStateExpiry)
-                consecutivePollFailures = 0
-                pushHealthy = false
-                realtimeClient?.restart()?.let { realtimeOwner = it }
-            } else {
-                return
-            }
-        }
+    private fun synchronizeActiveHost(networkChanged: Boolean = false) {
         val host = HostStore.getActiveHost(this)
-        val base = host?.let { HostStore.normalizeBaseUrl(it.baseUrl) }
+        val base = host?.baseUrl
         if (host == null || base.isNullOrBlank()) {
-            val defaultBrand = getString(R.string.app_name)
-            retireRealtime()
-            clearMediaState(defaultBrand)
-            renderStatus(RemoteStatus.IDLE, defaultBrand, base = null)
-            stopSelf()
+            stopMonitoring()
             return
         }
-        val identityChanged = ensureRealtime(host, base)
+        if (disconnectedAtMs != null) {
+            if (!networkChanged) currentNetwork = connectivityManager.activeNetwork ?: return
+            disconnectedAtMs = null
+            handler.removeCallbacks(disconnectedStateExpiry)
+        }
+        if (networkChanged && realtimeIdentity == identityFor(host)) {
+            pollRequest.cancel()
+            authoritativeRefreshState.request()
+            if (artworkBytes == null) clearArtwork()
+            consecutivePollFailures = 0
+            pushHealthy = false
+            realtimeClient?.restart()?.let { realtimeOwner = it }
+        }
+        val identityChanged = ensureRealtime(host)
         if (
             shouldScheduleMediaPoll(
                 identityChanged = identityChanged,
                 pushHealthy = pushHealthy,
-                pollInFlight = pollCall != null,
+                pollInFlight = pollRequest.inFlight,
                 hasAuthoritativeStatus = mediaState.status != null,
             )
         ) schedulePoll(0)
     }
 
-    private fun acceptRealtimeCallback(owner: Long, identity: String): Boolean {
-        val selectedIdentity = activeRealtimeIdentity()
+    private fun hostForCallback(owner: Long, identity: String): RelayHost? {
+        if (realtimeClient == null || owner != realtimeOwner) return null
+        val host = HostStore.getActiveHost(this)
         if (
             realtimeCallbackMatchesActiveHost(
                 callbackOwner = owner,
                 activeOwner = realtimeOwner,
                 callbackIdentity = identity,
                 connectionIdentity = realtimeIdentity,
-                selectedIdentity = selectedIdentity,
+                selectedIdentity = host?.let(::identityFor),
             )
-        ) return true
-        if (realtimeOwner == owner && realtimeIdentity == identity) synchronizeActiveHost()
-        return false
+        ) return host
+        if (realtimeIdentity == identity) synchronizeActiveHost()
+        return null
     }
 
-    private fun activeRealtimeIdentity(): String? {
-        val host = HostStore.getActiveHost(this) ?: return null
-        val base = HostStore.normalizeBaseUrl(host.baseUrl) ?: return null
-        return identityFor(host, base)
-    }
+    private fun identityFor(host: RelayHost): String =
+        "${host.id}|${host.baseUrl}|${host.apiToken}"
 
-    private fun identityFor(host: RelayHost, base: String): String =
-        "${host.id}|$base|${host.apiToken}"
-
-    private fun ensureRealtime(host: RelayHost, base: String): Boolean {
-        val identity = identityFor(host, base)
+    private fun ensureRealtime(host: RelayHost): Boolean {
+        val identity = identityFor(host)
         if (realtimeIdentity == identity) return false
-        pollGeneration += 1
-        pollCall?.cancel()
-        pollCall = null
+        pollRequest.cancel()
         consecutivePollFailures = 0
         authoritativeRefreshState.reset()
         clearMediaState(host.name.ifBlank { getString(R.string.app_name) }, refreshIdleDeadline = true)
@@ -468,17 +410,27 @@ class MediaControlService : MediaSessionService() {
         realtimeOwner = realtimeClient?.start(
             RelayRealtimeClient.Config(
                 identity = identity,
-                baseUrl = base,
+                baseUrl = host.baseUrl,
                 apiToken = host.apiToken,
             )
         ) ?: 0L
         return true
     }
 
+    private fun stopMonitoring() {
+        // A controller can keep the service bound after stopSelf().
+        unregisterNetworkCallback()
+        handler.removeCallbacks(disconnectedStateExpiry)
+        disconnectedAtMs = null
+        retireRealtime()
+        clearMediaState(getString(R.string.app_name))
+        stopSelf()
+    }
+
     private fun retireRealtime() {
-        pollGeneration += 1
-        pollCall?.cancel()
-        pollCall = null
+        handler.removeCallbacks(pollRunnable)
+        pollRequest.cancel()
+        clearArtwork()
         realtimeIdentity = null
         realtimeOwner = 0L
         pushHealthy = false
@@ -488,10 +440,7 @@ class MediaControlService : MediaSessionService() {
 
     private fun clearMediaState(serverName: String, refreshIdleDeadline: Boolean = false) {
         mediaState.reset()
-        artworkCall?.cancel()
-        artworkCall = null
-        artworkUrl = null
-        artworkBytes = null
+        clearArtwork()
         if (refreshIdleDeadline) lastActiveAt = SystemClock.elapsedRealtime()
         handler.removeCallbacks(idleStopRunnable)
         player?.updateStatus(RemoteStatus.IDLE, serverName, null)
@@ -508,8 +457,7 @@ class MediaControlService : MediaSessionService() {
             disconnectedAtMs = disconnectedAtMs,
         ) ?: return
         if (remaining <= 0L) {
-            player?.updateStatus(RemoteStatus.IDLE, serverName(), null)
-            stopSelf()
+            stopMonitoring()
         } else {
             handler.removeCallbacks(idleStopRunnable)
             handler.postDelayed(idleStopRunnable, remaining)
@@ -519,6 +467,8 @@ class MediaControlService : MediaSessionService() {
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
         runCatching {
+            // Registration reports the existing default too. Discovery already starts on it.
+            currentNetwork = connectivityManager.activeNetwork
             connectivityManager.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         }
@@ -530,7 +480,13 @@ class MediaControlService : MediaSessionService() {
         networkCallbackRegistered = false
     }
 
-    /** Resolve the thumbnail to an absolute URL and fetch it once per URL change. */
+    private fun clearArtwork() {
+        handler.removeCallbacks(retryArtwork)
+        artworkRequest.cancel()
+        artworkUrl = null
+        artworkBytes = null
+    }
+
     private fun ensureArtwork(base: String?, thumbnail: String?) {
         val absolute = when {
             thumbnail.isNullOrBlank() -> null
@@ -540,56 +496,48 @@ class MediaControlService : MediaSessionService() {
             else -> "$base/$thumbnail"
         }
         if (absolute == artworkUrl) return
-        artworkCall?.cancel()
-        artworkCall = null
+        clearArtwork()
         artworkUrl = absolute
-        artworkBytes = null
-        if (absolute == null) return
+        if (absolute != null) loadArtwork(absolute)
+    }
 
-        val call = Net.client.newCall(Net.get(absolute))
-        artworkCall = call
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                handler.post {
-                    if (artworkCall === call) artworkCall = null
-                }
+    private fun loadArtwork(url: String) {
+        val identity = realtimeIdentity ?: return
+        val owner = realtimeOwner
+        if (url.toHttpUrlOrNull() == null || hostForCallback(owner, identity) == null) return
+        val call = Net.client.newCall(Net.get(url))
+        artworkRequest.artwork(call) { bytes ->
+            if (hostForCallback(owner, identity) == null) return@artwork
+            if (bytes == null) {
+                handler.postDelayed(retryArtwork, ARTWORK_RETRY_MS)
+            } else {
+                artworkBytes = bytes
+                player?.updateArtwork(bytes)
             }
-
-            override fun onResponse(call: Call, response: Response) {
-                val bytes = response.use { resp ->
-                    val body = resp.body
-                    if (!resp.isSuccessful || body == null || body.contentLength() > MAX_ARTWORK_BYTES) {
-                        null
-                    } else {
-                        try {
-                            body.bytes().takeIf { it.isNotEmpty() && it.size <= MAX_ARTWORK_BYTES }
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                }
-                handler.post {
-                    if (artworkCall === call) artworkCall = null
-                    if (bytes != null && artworkUrl == absolute) {
-                        artworkBytes = bytes
-                        mediaState.status?.let { renderStatus(it, serverName(), base) }
-                    }
-                }
-            }
-        })
+        }
     }
 
     private fun post(path: String, json: String = "{}") {
+        if (!AppSettings.isMediaControlsEnabled(this)) return
         val host = HostStore.getActiveHost(this) ?: return
-        val base = HostStore.normalizeBaseUrl(host.baseUrl) ?: return
+        val base = host.baseUrl
+        val owner = realtimeOwner
+        val identity = identityFor(host)
+        if (identity != realtimeIdentity) return
         Net.client.newCall(Net.postJson(base + path, json, host.apiToken)).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                handler.post { schedulePoll(POLL_AFTER_COMMAND_MS) }
+            private fun refresh() {
+                handler.post {
+                    if (hostForCallback(owner, identity) != null) {
+                        requestAuthoritativeRefresh(POLL_AFTER_COMMAND_MS)
+                    }
+                }
             }
+
+            override fun onFailure(call: Call, e: IOException) = refresh()
 
             override fun onResponse(call: Call, response: Response) {
                 response.close()
-                handler.post { schedulePoll(POLL_AFTER_COMMAND_MS) }
+                refresh()
             }
         })
     }

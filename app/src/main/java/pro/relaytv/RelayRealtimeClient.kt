@@ -12,8 +12,8 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.random.Random
@@ -58,9 +58,9 @@ class RelayRealtimeClient(
         val heartbeatSec: Double,
     )
 
-    private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+    private val scheduler = ScheduledThreadPoolExecutor(1) { runnable ->
         Thread(runnable, "relaytv-realtime-retry").apply { isDaemon = true }
-    }
+    }.apply { removeOnCancelPolicy = true }
     private var generation = 0L
     private var config: Config? = null
     private var capabilities: Capabilities? = null
@@ -166,7 +166,7 @@ class RelayRealtimeClient(
             connectSse(owner, available)
         } else {
             synchronized(this) {
-                if (ownsLocked(owner)) scheduleRetryLocked(owner)
+                scheduleRetryLocked(owner)
             }
         }
     }
@@ -195,6 +195,10 @@ class RelayRealtimeClient(
                 false
             } else {
                 webSocketAttempt = attempt
+                // Streaming reads have no timeout, even while waiting for response headers.
+                armWatchdogLocked(HANDSHAKE_TIMEOUT_MS) {
+                    failWebSocketLocked(owner, attempt, webSocket)
+                }
                 true
             }
         }
@@ -208,7 +212,7 @@ class RelayRealtimeClient(
                         failWebSocketLocked(owner, attempt, webSocket)
                         return
                     }
-                    armActivityWatchdogLocked(available.heartbeatSec) {
+                    armWatchdogLocked(heartbeatTimeoutMs(available.heartbeatSec)) {
                         failWebSocketLocked(owner, attempt, webSocket)
                     }
                 }
@@ -222,7 +226,7 @@ class RelayRealtimeClient(
                 }
                 synchronized(this@RelayRealtimeClient) {
                     if (!ownsWebSocketAttemptLocked(owner, attempt)) return
-                    armActivityWatchdogLocked(available.heartbeatSec) {
+                    armWatchdogLocked(heartbeatTimeoutMs(available.heartbeatSec)) {
                         failWebSocketLocked(owner, attempt, webSocket)
                     }
                     if (!receivedHello) {
@@ -298,10 +302,7 @@ class RelayRealtimeClient(
             connectSse(owner, available)
         } else {
             synchronized(this) {
-                if (ownsLocked(owner)) {
-                    capabilities = null
-                    scheduleRetryLocked(owner)
-                }
+                scheduleRetryLocked(owner)
             }
         }
     }
@@ -325,6 +326,10 @@ class RelayRealtimeClient(
                 false
             } else {
                 eventSourceAttempt = attempt
+                // Streaming reads have no timeout, even while waiting for response headers.
+                armWatchdogLocked(HANDSHAKE_TIMEOUT_MS) {
+                    failSseLocked(owner, attempt, eventSource)
+                }
                 true
             }
         }
@@ -333,7 +338,7 @@ class RelayRealtimeClient(
             override fun onOpen(eventSource: EventSource, response: Response) {
                 synchronized(this@RelayRealtimeClient) {
                     if (!ownsEventSourceAttemptLocked(owner, attempt)) return
-                    armActivityWatchdogLocked(available.heartbeatSec) {
+                    armWatchdogLocked(heartbeatTimeoutMs(available.heartbeatSec)) {
                         failSseLocked(owner, attempt, eventSource)
                     }
                     failureCount = 0
@@ -353,7 +358,7 @@ class RelayRealtimeClient(
                 if (event.isBlank()) return
                 synchronized(this@RelayRealtimeClient) {
                     if (!ownsEventSourceAttemptLocked(owner, attempt)) return
-                    armActivityWatchdogLocked(available.heartbeatSec) {
+                    armWatchdogLocked(heartbeatTimeoutMs(available.heartbeatSec)) {
                         failSseLocked(owner, attempt, eventSource)
                     }
                     listener.onEvent(owner, currentIdentityLocked(), event, payload)
@@ -403,7 +408,6 @@ class RelayRealtimeClient(
         source?.cancel()
         capabilityRefreshFuture?.cancel(false)
         capabilityRefreshFuture = null
-        capabilities = null
         setTransportLocked(owner, null)
         scheduleRetryLocked(owner)
     }
@@ -428,26 +432,27 @@ class RelayRealtimeClient(
 
     private fun scheduleRetryLocked(owner: Long) {
         if (!ownsLocked(owner) || retryFuture?.isDone == false) return
+        // A disabled snapshot cannot upgrade itself. Always rediscover after backoff.
+        capabilities = null
         failureCount += 1
         val exponent = (failureCount - 1).coerceIn(0, 5)
         val base = min(MAX_RETRY_MS, MIN_RETRY_MS shl exponent)
         val delay = (base * Random.nextDouble(0.75, 1.25)).toLong()
         retryFuture = scheduler.schedule({
-            val shouldDiscover = synchronized(this) {
+            synchronized(this) {
                 if (!ownsLocked(owner)) return@schedule
                 retryFuture = null
-                capabilities == null
             }
-            if (shouldDiscover) discover(owner) else selectBestTransport(owner)
+            discover(owner)
         }, delay, TimeUnit.MILLISECONDS)
     }
 
-    private fun armActivityWatchdogLocked(heartbeatSec: Double, expireLocked: () -> Unit) {
+    private fun armWatchdogLocked(deadlineMs: Long, expireLocked: () -> Unit) {
         cancelActivityWatchdogLocked()
         val token = Any()
         activityWatchdogToken = token
         val timeoutMs = watchdogTimeoutOverrideMs?.coerceAtLeast(1L)
-            ?: heartbeatTimeoutMs(heartbeatSec)
+            ?: deadlineMs
         activityWatchdogFuture = scheduler.schedule({
             synchronized(this) {
                 if (activityWatchdogToken !== token) return@synchronized
@@ -553,6 +558,7 @@ class RelayRealtimeClient(
     companion object {
         const val REALTIME_SUBPROTOCOL = "relaytv.realtime.v1"
         private const val PROTOCOL_VERSION = 1
+        private const val HANDSHAKE_TIMEOUT_MS = 15_000L
         private const val MIN_RETRY_MS = 1_000L
         private const val MAX_RETRY_MS = 30_000L
         private const val CAPABILITY_REFRESH_MS = 5 * 60_000L
